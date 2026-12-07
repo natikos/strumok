@@ -76,6 +76,9 @@ _EMAIL_CONTENT: dict[str, str] = {
 def _send_reminder_email(
     user: User, variant: ReminderVariant, households: list[str], now: datetime
 ) -> bool:
+    # Disabled counts as handled, so the claim stays and nothing is sent later.
+    if settings.test_mode:
+        return True
     text = _EMAIL_CONTENT
     base_url = settings.brevo.app_base_url
     deadline = f"{SUBMISSION_DEADLINE_DAY:02}.{now.month:02}.{now.year}"

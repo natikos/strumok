@@ -1,11 +1,17 @@
 <template>
-  <div class="test-mode-banner" role="note">
+  <div v-if="testMode" class="test-mode-banner" role="note">
     <div class="test-mode-banner__track">
       <span class="test-mode-banner__text">{{ $t("testMode.banner") }}</span>
       <span class="test-mode-banner__text" aria-hidden="true">{{ $t("testMode.banner") }}</span>
     </div>
   </div>
 </template>
+
+<script setup lang="ts">
+  import { useTestMode } from "@shared/api/app-config";
+
+  const testMode = useTestMode();
+</script>
 
 <style scoped lang="scss">
   .test-mode-banner {

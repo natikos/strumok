@@ -19,6 +19,7 @@ from app.api import (
     meter_readings_router,
     push_router,
 )
+from app.api.app_config.routes import router as app_config_router
 from app.api.billing.routes import me_router as me_billing_router
 from app.core.config import settings
 from app.core.body_limit import UploadSizeMiddleware
@@ -54,6 +55,7 @@ app.include_router(admin_router)
 app.include_router(bank_router)
 app.include_router(electricity_rates_router)
 app.include_router(push_router)
+app.include_router(app_config_router)
 # Under e2e the jobs would read the shifted clock and fire mid-test.
 if settings.environment != "e2e":
     app.include_router(cron_router)

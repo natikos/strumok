@@ -169,6 +169,7 @@ Gmail needs 2-step verification to issue the app password.
 | `ENVIRONMENT`            | **Required.** `development` or `production` — no default, startup fails otherwise. `e2e` exists only for the Playwright suite (shifted clock, test-only routes) and refuses any non-local database; never set it here |
 | `CRON_SECRET`            | Shared secret for `POST /internal/cron/tick`. Must equal the GitHub repository secret of the same name; unset hides the route (404) |
 | `INBOX_TRIGGER_SECRET`   | Secret for `POST /internal/inbox/check`, held only by the Gmail Apps Script. Must equal its Script Property of the same name; unset hides the route (404) |
+| `TEST_MODE`              | Default `true`: the app shows the test-mode banner (`GET /app-config`) and sends no reminder or billing emails (the fallback for users without push). Set `false` at launch. Auth emails (verification, email change, password reset, invites) are sent either way |
 | `BREVO_API_KEY`          | Brevo transactional email API key                                                 |
 | `BREVO_SENDER_EMAIL`     | Verified Brevo sender address                                                     |
 | `BREVO_APP_BASE_URL`     | Public app origin used to build verification links                                |

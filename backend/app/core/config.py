@@ -157,6 +157,9 @@ class Settings(BaseSettings):
     cron_secret: SecretStr | None = None
     # Held by the Gmail Apps Script only; opens /internal/inbox/check and nothing else.
     inbox_trigger_secret: SecretStr | None = None
+    # Shows the frontend's test-mode banner and suppresses reminder and billing
+    # emails (the fallback for users without push). Auth emails are unaffected.
+    test_mode: bool = True
 
     @model_validator(mode="after")
     def guard_e2e(self) -> "Settings":

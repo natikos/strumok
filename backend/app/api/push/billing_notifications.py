@@ -14,6 +14,7 @@ from sqlmodel import Session, col, delete, select
 
 from app.api.billing.shortfall import household_shortfall, settled_window
 from app.api.push.service import SendOutcome, send_one
+from app.core.config import settings
 from app.core.email import EmailSendError, send_email
 from app.core.time import utc_now
 from app.db.models import (
@@ -80,6 +81,9 @@ def _claim(session: Session, user_ids: set[int], period: str, variant: str) -> s
 
 
 def _email_fallback(user: User, content: Content) -> bool:
+    # Disabled counts as handled, so the claim stays and nothing is sent later.
+    if settings.test_mode:
+        return True
     try:
         send_email(
             to_email=user.email,
