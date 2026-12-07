@@ -74,6 +74,10 @@ const routes: RouteRecordRaw[] = [
     meta: { authRequired: true },
     path: ROUTES.verifyEmail,
   },
+  {
+    component: () => import("@pages/NotFoundPage.vue"),
+    path: "/:pathMatch(.*)*",
+  },
 ];
 
 export const router = createRouter({
