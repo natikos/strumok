@@ -458,14 +458,14 @@ def test_reset_empties_every_table_and_restarts_identities(session: Session) -> 
 def test_set_clock_with_an_aware_time_moves_the_app_clock_and_keeps_it_running() -> (
     None
 ):
-    target = datetime(2027, 1, 2, 12, 0, tzinfo=timezone(timedelta(hours=2)))
+    target = datetime(2035, 1, 2, 12, 0, tzinfo=timezone(timedelta(hours=2)))
 
     returned = e2e_service.set_clock(target)
 
     assert abs(returned - target) < timedelta(seconds=5)
     assert abs(now_utc_aware() - target) < timedelta(seconds=5)
     assert abs(kyiv_now() - target) < timedelta(seconds=5)
-    assert kyiv_now().year == 2027 and kyiv_now().day == 2
+    assert kyiv_now().year == 2035 and kyiv_now().day == 2
     assert app_time._offset > timedelta(days=30)
 
 
