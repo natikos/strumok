@@ -19,6 +19,7 @@ from app.api.push.billing_notifications import (
     notify_missing_readings,
 )
 from app.api.push.service import SendOutcome
+from app.core.config import settings
 from app.core.email import EmailSendError
 from app.db.models import (
     BillingPeriod,
@@ -257,6 +258,18 @@ class TestDeliveryFallbackAndRetry:
         kwargs = send_email.call_args.kwargs
         assert kwargs["to_email"] == "res@example.com"
         assert "9.99" in kwargs["html_content"]
+
+    def test_mode_emails_send_nothing_and_are_not_retried(
+        self, session: Session, send_one, send_email, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(settings, "test_mode", True)
+        user = make_user(session)
+        _charge(session, make_household(session, user_id=user.id).id, user.id, "9.99")
+
+        assert notify_bill_ready(session=session, period=PERIOD) == 1
+        monkeypatch.setattr(settings, "test_mode", False)
+        assert notify_bill_ready(session=session, period=PERIOD) == 0
+        send_email.assert_not_called()
 
     def test_email_is_not_sent_when_push_succeeded(
         self, session: Session, send_one, send_email

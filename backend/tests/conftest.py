@@ -166,3 +166,10 @@ def client(session: Session) -> object:
         yield TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"})
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def test_mode_off(monkeypatch):
+    """Tests cover the email fallback as if test mode were off; tests of
+    test mode switch it back on."""
+    monkeypatch.setattr(settings, "test_mode", False)

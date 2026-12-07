@@ -648,6 +648,20 @@ class TestEmailFallback:
         assert "Plot 7" in first["html_content"]
         assert "/settings" in first["html_content"]
 
+    def test_mode_emails_send_nothing_and_are_not_retried(
+        self, session: Session, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(settings, "test_mode", True)
+        user = make_user(session)
+        make_household(session, user_id=user.id)
+
+        with patch("app.api.push.service.send_email") as mock_email:
+            _send(session, "opening")
+            monkeypatch.setattr(settings, "test_mode", False)
+            _send(session, "opening")
+
+        mock_email.assert_not_called()
+
     def test_subscribed_user_gets_no_email(self, session: Session) -> None:
         user = make_user(session)
         make_household(session, user_id=user.id)

@@ -10,7 +10,7 @@ Contents: [Language](#language) · [Core concepts](#core-concepts) · [Submissio
 [Baselines and meter replacement](#baselines-and-meter-replacement) ·
 [Ownership](#ownership) · [Balances and payments](#balances-and-payments) ·
 [Bank statements](#bank-statements) · [Shortfall notices](#shortfall-notices) ·
-[Reminders](#reminders) · [Imports](#imports)
+[Reminders](#reminders) · [Test mode](#test-mode) · [Imports](#imports)
 
 ## Language
 
@@ -262,7 +262,15 @@ Code: `backend/app/api/billing/shortfall.py`.
 Deadline push reminders go out on days 1 and 5 from 08:30 Kyiv, the same for every
 user (there is no per-user time; `users.reminder_hour` was dropped by migration `0023`).
 Users with no push subscription, or only expired ones, get the reminder by email
-(Brevo) instead. The trigger is a GitHub Actions call at 05:30 and 06:30 UTC on the days
+(Brevo) instead, except in test mode.
+
+## Test mode
+
+`TEST_MODE` (default `true`) is the single switch for the pre-launch period. The
+frontend reads it from the public `GET /app-config` and shows the scrolling
+test-mode banner; the backend skips the email fallback of reminders and billing
+notifications. A skipped email counts as delivered, so nothing is sent later when
+test mode ends. Push notifications and auth emails are unaffected. The trigger is a GitHub Actions call at 05:30 and 06:30 UTC on the days
 anything is due, one of which is past 08:30 Kyiv in either DST regime; see
 [deployment.md](deployment.md#push-reminders).
 
