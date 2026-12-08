@@ -29,10 +29,14 @@ function getStatusMessageKey(status: number): string {
 // behind a dedicated "no household yet" screen for it. householdAlreadyAssigned:
 // the admin household-assignment form triggers a confirmation dialog instead.
 // tooManyAttempts: the login form shows it inline with a countdown.
+// accessRestricted: the login form shows it inline; an authenticated session
+// never reaches another route with it because the router sends it to the
+// maintenance screen first.
 const SILENCED_DETAILS = new Set([
   "noHouseholdMembership",
   "householdAlreadyAssigned",
   "tooManyAttempts",
+  "accessRestricted",
 ]);
 
 function toErrorMessageKey(body: unknown, fallbackMessageKey: string): string {

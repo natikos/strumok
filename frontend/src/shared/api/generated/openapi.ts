@@ -2474,6 +2474,8 @@ export interface components {
             /** Verification Email Retry After Seconds */
             verification_email_retry_after_seconds: number;
             theme: components["schemas"]["ThemeMode"];
+            /** Access Restricted */
+            access_restricted: boolean;
         };
         /** UserPreferencesIn */
         UserPreferencesIn: {
@@ -2498,6 +2500,8 @@ export interface components {
             /** Verification Email Retry After Seconds */
             verification_email_retry_after_seconds: number;
             theme: components["schemas"]["ThemeMode"];
+            /** Access Restricted */
+            access_restricted: boolean;
             /** Households */
             households: components["schemas"]["HouseholdSummary"][];
             /**
@@ -2661,6 +2665,20 @@ export interface operations {
                     /**
                      * @example {
                      *       "detail": "invalidCredentials"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Credentials are valid, but the account isn't on the allowlist yet */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "detail": "accessRestricted"
                      *     }
                      */
                     "application/json": components["schemas"]["ErrorOut"];

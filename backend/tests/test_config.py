@@ -31,3 +31,19 @@ def test_invalid_environment_fails_startup(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("ENVIRONMENT", "staging")
     with pytest.raises(ValidationError):
         Settings()  # pyright: ignore[reportCallIssue]
+
+
+def test_empty_allowed_login_emails_allows_everyone() -> None:
+    """The gate is opt-in: unset, every environment behaves as before (#397)."""
+    settings = Settings()  # pyright: ignore[reportCallIssue]
+    assert settings.is_login_allowed("anyone@example.com")
+
+
+def test_allowed_login_emails_gate_is_case_insensitive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALLOWED_LOGIN_EMAILS", "Admin@Example.com, resident@example.com")
+    settings = Settings()  # pyright: ignore[reportCallIssue]
+    assert settings.is_login_allowed("admin@example.com")
+    assert settings.is_login_allowed("RESIDENT@example.com")
+    assert not settings.is_login_allowed("stranger@example.com")

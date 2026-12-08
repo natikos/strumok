@@ -3,6 +3,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
+from app.api.deps.auth import is_access_restricted
 from app.core.config import settings
 from app.core.time import utc_now
 from app.db.models import ThemeMode, User
@@ -63,6 +64,9 @@ class UserOut(BaseModel):
     email_verified: bool
     verification_email_retry_after_seconds: int
     theme: ThemeMode
+    # Soft-launch gate: the account exists but isn't on the allowlist yet.
+    # The frontend shows a maintenance screen instead of the app for these.
+    access_restricted: bool
 
     @classmethod
     def from_user(cls, user: User) -> "UserOut":
@@ -78,6 +82,7 @@ class UserOut(BaseModel):
             {
                 **user.model_dump(),
                 "verification_email_retry_after_seconds": retry_after_seconds,
+                "access_restricted": is_access_restricted(user),
             }
         )
 

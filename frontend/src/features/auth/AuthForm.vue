@@ -123,10 +123,14 @@
 
       let me: UserOut = await loginUser({ email: data.email, password: data.password });
 
-      const selectedTheme = getStoredTheme();
+      // A gated account can't reach any route but /auth/me and /auth/logout
+      // yet, so syncing the theme would 403 and must wait until it's let in.
+      if (!me.access_restricted) {
+        const selectedTheme = getStoredTheme();
 
-      if (selectedTheme !== me.theme) {
-        me = await updateMyPreferences({ theme: selectedTheme });
+        if (selectedTheme !== me.theme) {
+          me = await updateMyPreferences({ theme: selectedTheme });
+        }
       }
 
       setTheme(me.theme);

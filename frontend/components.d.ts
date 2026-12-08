@@ -50,6 +50,7 @@ declare module 'vue' {
     InputText: typeof import('primevue/inputtext')['default']
     InstallPrompt: typeof import('./src/features/pwa/InstallPrompt.vue')['default']
     JoinPage: typeof import('./src/pages/auth/JoinPage.vue')['default']
+    MaintenancePage: typeof import('./src/pages/auth/MaintenancePage.vue')['default']
     Menu: typeof import('primevue/menu')['default']
     Message: typeof import('primevue/message')['default']
     MeterChangeForm: typeof import('./src/features/admin/MeterChangeForm.vue')['default']

@@ -41,7 +41,11 @@ describe("initAuthSession", () => {
   it("keeps the session when the network fails", async () => {
     GET.mockRejectedValue(new TypeError("Failed to fetch"));
 
-    expect(await initAuthSession()).toEqual({ isAuthenticated: true, isEmailVerified: true });
+    expect(await initAuthSession()).toEqual({
+      isAccessRestricted: false,
+      isAuthenticated: true,
+      isEmailVerified: true,
+    });
   });
 
   it("keeps the session when the server returns 5xx", async () => {

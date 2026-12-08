@@ -160,6 +160,22 @@ class Settings(BaseSettings):
     # Shows the frontend's test-mode banner and suppresses reminder and billing
     # emails (the fallback for users without push). Auth emails are unaffected.
     test_mode: bool = True
+    # Soft-launch gate: only these emails may sign in or use the app; everyone
+    # else can still /join but is shown a maintenance screen. Empty disables
+    # the gate. Admins are always exempt (see Settings.is_login_allowed).
+    allowed_login_emails: Annotated[list[str], NoDecode] = []
+
+    @field_validator("allowed_login_emails", mode="before")
+    @classmethod
+    def parse_allowed_login_emails(cls, value: str | list[str]) -> list[str]:
+        if isinstance(value, str):
+            return [e.strip().lower() for e in value.split(",") if e.strip()]
+        return [e.lower() for e in value]
+
+    def is_login_allowed(self, email: str) -> bool:
+        if not self.allowed_login_emails:
+            return True
+        return email.strip().lower() in self.allowed_login_emails
 
     @model_validator(mode="after")
     def guard_e2e(self) -> "Settings":

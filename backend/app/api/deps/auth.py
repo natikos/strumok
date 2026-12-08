@@ -23,10 +23,7 @@ def get_current_user_from_token(*, session: Session, token: str) -> User:
         ) from exc
 
 
-def get_current_user(
-    access_token: str | None = Depends(cookie_scheme),
-    session: Session = Depends(get_session),
-) -> User:
+def _resolve_current_user(*, access_token: str | None, session: Session) -> User:
     if access_token is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -35,6 +32,35 @@ def get_current_user(
         )
 
     return get_current_user_from_token(session=session, token=access_token)
+
+
+def is_access_restricted(user: User) -> bool:
+    """Soft-launch gate: an account the allowlist doesn't cover. Admins are
+    always exempt, since they must keep managing the app during the gate."""
+    return not user.is_admin and not settings.is_login_allowed(user.email)
+
+
+def get_current_user(
+    access_token: str | None = Depends(cookie_scheme),
+    session: Session = Depends(get_session),
+) -> User:
+    """Resolves the session and blocks a gated account from every route that
+    depends on this -- except /auth/me, which uses
+    get_current_user_any_access so a gated resident can still see why."""
+    user = _resolve_current_user(access_token=access_token, session=session)
+    if is_access_restricted(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="accessRestricted"
+        )
+    return user
+
+
+def get_current_user_any_access(
+    access_token: str | None = Depends(cookie_scheme),
+    session: Session = Depends(get_session),
+) -> User:
+    """Like get_current_user but does not block a gated account."""
+    return _resolve_current_user(access_token=access_token, session=session)
 
 
 def require_admin(current_user: User = Depends(get_current_user)) -> User:

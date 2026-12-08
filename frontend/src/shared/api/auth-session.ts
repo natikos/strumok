@@ -1,11 +1,13 @@
 import { authApiClient } from "./client";
 
 interface AuthSessionState {
+  isAccessRestricted: boolean;
   isAuthenticated: boolean;
   isEmailVerified: boolean;
 }
 
 const UNAUTHENTICATED_STATE: AuthSessionState = {
+  isAccessRestricted: false,
   isAuthenticated: false,
   isEmailVerified: false,
 };
@@ -13,6 +15,7 @@ const UNAUTHENTICATED_STATE: AuthSessionState = {
 // The server couldn't be reached, so the session is kept: the layout shows an
 // offline screen with a retry instead of sending the resident to login.
 const UNREACHABLE_STATE: AuthSessionState = {
+  isAccessRestricted: false,
   isAuthenticated: true,
   isEmailVerified: true,
 };
@@ -25,8 +28,14 @@ export function getAuthSessionState(): AuthSessionState {
   return authState;
 }
 
-export function setAuthSessionState(isAuthenticated: boolean, isEmailVerified: boolean): void {
-  authState = isAuthenticated ? { isAuthenticated, isEmailVerified } : UNAUTHENTICATED_STATE;
+export function setAuthSessionState(
+  isAuthenticated: boolean,
+  isEmailVerified: boolean,
+  isAccessRestricted = false
+): void {
+  authState = isAuthenticated
+    ? { isAccessRestricted, isAuthenticated, isEmailVerified }
+    : UNAUTHENTICATED_STATE;
 }
 
 // The session cookie is HttpOnly, so logging out offline can only be finished
@@ -88,7 +97,11 @@ async function fetchMe(): Promise<AuthSessionState> {
   const { data, response } = await authApiClient.GET("/auth/me");
 
   if (response.ok && data) {
-    return { isAuthenticated: true, isEmailVerified: data.email_verified };
+    return {
+      isAccessRestricted: data.access_restricted,
+      isAuthenticated: true,
+      isEmailVerified: data.email_verified,
+    };
   }
 
   throwIfUnreachable(response);

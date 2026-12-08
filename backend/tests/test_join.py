@@ -65,6 +65,27 @@ class TestJoin:
         mock_send_email.assert_called_once()
 
     @patch("app.api.auth.service.send_email")
+    def test_still_works_but_flags_a_non_allowlisted_account(
+        self, _mock, client, session: Session, monkeypatch
+    ) -> None:
+        """The soft-launch gate (#397) blocks sign-in, not sign-up: joining
+        still succeeds and signs the user in, but the response -- and later
+        /auth/me -- marks the account as restricted so the frontend shows the
+        maintenance screen instead of the dashboard."""
+        household = make_household(session)
+        monkeypatch.setattr(settings, "allowed_login_emails", ["someone-else@example.com"])
+
+        response = client.post("/auth/join", json=_payload(household.id))
+
+        assert response.status_code == 201, response.text
+        assert response.json()["access_restricted"] is True
+        assert settings.auth.auth_cookie_name in response.cookies
+
+        me_response = client.get("/auth/me")
+        assert me_response.status_code == 200
+        assert me_response.json()["access_restricted"] is True
+
+    @patch("app.api.auth.service.send_email")
     def test_taken_plot_disappears_from_the_list(
         self, _mock, client, session: Session
     ) -> None:

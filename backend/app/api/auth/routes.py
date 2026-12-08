@@ -55,7 +55,7 @@ from app.api.auth.throttle import (
     check_not_throttled,
     record_failure,
 )
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_current_user_any_access
 from app.api.deps.auth import AUTH_CHALLENGE_HEADERS
 from app.core.config import settings
 from app.db import get_session
@@ -300,6 +300,9 @@ def login(
         ) from exc
 
     try:
+        # Same outcome as /join for a gated account: sign in and let the
+        # frontend route to the maintenance screen via access_restricted,
+        # instead of a dead end on the login form.
         user = authenticate_user(
             session=session, email=payload.email, password=payload.password
         )
@@ -374,7 +377,7 @@ def logout(
 
 @router.get("/me", response_model=UserWithHouseholdsOut, responses=ME_RESPONSES)
 def me(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_any_access),
     session: Session = Depends(get_session),
 ) -> UserWithHouseholdsOut:
     households = list_user_households(session=session, user=current_user)

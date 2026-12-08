@@ -41,6 +41,7 @@ function makeMe(overrides: Partial<UserWithHouseholdsOut> = {}): UserWithHouseho
     email_verified: true,
     verification_email_retry_after_seconds: 0,
     theme: "light",
+    access_restricted: false,
     households: [],
     ...overrides,
   };

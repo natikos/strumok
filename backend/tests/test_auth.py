@@ -17,6 +17,7 @@ from starlette.testclient import TestClient
 from app.api.auth.service import (
     InvalidCredentialsError,
     authenticate_user,
+    create_access_token,
     create_email_verification_token,
 )
 from app.core.config import settings
@@ -85,6 +86,74 @@ class TestLogin:
 
         assert response.status_code == 401
         assert response.json()["detail"] == "invalidCredentials"
+
+
+class TestLoginAllowlist:
+    """Soft-launch gate (#397): only allowlisted emails get past the
+    maintenance screen; everyone else can still sign in or join (same flow
+    either way) but is flagged restricted for the frontend to redirect.
+    Admins are always exempt."""
+
+    def test_non_allowlisted_resident_logs_in_but_is_flagged_restricted(
+        self, client: TestClient, session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        make_user(session, email="resident@example.com")
+        monkeypatch.setattr(settings, "allowed_login_emails", ["other@example.com"])
+
+        response = client.post(
+            "/auth/login",
+            json={"email": "resident@example.com", "password": DEFAULT_PASSWORD},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["access_restricted"] is True
+        assert settings.auth.auth_cookie_name in response.cookies
+
+    def test_allowlisted_resident_can_log_in(
+        self, client: TestClient, session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        make_user(session, email="resident@example.com")
+        monkeypatch.setattr(settings, "allowed_login_emails", ["resident@example.com"])
+
+        response = client.post(
+            "/auth/login",
+            json={"email": "resident@example.com", "password": DEFAULT_PASSWORD},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["access_restricted"] is False
+        assert settings.auth.auth_cookie_name in response.cookies
+
+    def test_admin_can_log_in_even_when_not_allowlisted(
+        self, client: TestClient, session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        make_user(session, email="admin@example.com", is_admin=True)
+        monkeypatch.setattr(settings, "allowed_login_emails", ["other@example.com"])
+
+        response = client.post(
+            "/auth/login",
+            json={"email": "admin@example.com", "password": DEFAULT_PASSWORD},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["access_restricted"] is False
+
+    def test_restricted_session_still_reaches_me_but_not_other_routes(
+        self, client: TestClient, session, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        user = make_user(session, email="resident@example.com")
+        client.cookies.set(
+            settings.auth.auth_cookie_name, create_access_token(user)
+        )
+        monkeypatch.setattr(settings, "allowed_login_emails", ["other@example.com"])
+
+        me_response = client.get("/auth/me")
+        assert me_response.status_code == 200
+        assert me_response.json()["access_restricted"] is True
+
+        blocked = client.get("/billing/statements")
+        assert blocked.status_code == 403
+        assert blocked.json()["detail"] == "accessRestricted"
 
 
 class TestLoginThrottle:
