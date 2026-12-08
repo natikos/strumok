@@ -89,10 +89,12 @@ class TestLogin:
 
 
 class TestLoginAllowlist:
-    """Soft-launch gate (#397): only allowlisted emails may sign in; everyone
-    else can still /join but is blocked at login. Admins are always exempt."""
+    """Soft-launch gate (#397): only allowlisted emails get past the
+    maintenance screen; everyone else can still sign in or join (same flow
+    either way) but is flagged restricted for the frontend to redirect.
+    Admins are always exempt."""
 
-    def test_non_allowlisted_resident_is_blocked_with_no_cookie(
+    def test_non_allowlisted_resident_logs_in_but_is_flagged_restricted(
         self, client: TestClient, session, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         make_user(session, email="resident@example.com")
@@ -103,9 +105,9 @@ class TestLoginAllowlist:
             json={"email": "resident@example.com", "password": DEFAULT_PASSWORD},
         )
 
-        assert response.status_code == 403
-        assert response.json()["detail"] == "accessRestricted"
-        assert settings.auth.auth_cookie_name not in response.cookies
+        assert response.status_code == 200
+        assert response.json()["access_restricted"] is True
+        assert settings.auth.auth_cookie_name in response.cookies
 
     def test_allowlisted_resident_can_log_in(
         self, client: TestClient, session, monkeypatch: pytest.MonkeyPatch
@@ -119,6 +121,7 @@ class TestLoginAllowlist:
         )
 
         assert response.status_code == 200
+        assert response.json()["access_restricted"] is False
         assert settings.auth.auth_cookie_name in response.cookies
 
     def test_admin_can_log_in_even_when_not_allowlisted(
@@ -133,6 +136,7 @@ class TestLoginAllowlist:
         )
 
         assert response.status_code == 200
+        assert response.json()["access_restricted"] is False
 
     def test_restricted_session_still_reaches_me_but_not_other_routes(
         self, client: TestClient, session, monkeypatch: pytest.MonkeyPatch

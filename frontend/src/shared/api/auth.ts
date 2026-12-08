@@ -21,7 +21,7 @@ export async function loginUser(payload: LoginIn): Promise<UserOut> {
     throw buildApiError(response.status, error, response.headers);
   }
 
-  setAuthSessionState(true, data.email_verified);
+  setAuthSessionState(true, data.email_verified, data.access_restricted);
   return data;
 }
 
@@ -44,7 +44,7 @@ export async function joinAsResident(payload: JoinIn): Promise<UserOut> {
     throw buildApiError(response.status, error, response.headers);
   }
 
-  setAuthSessionState(true, data.email_verified);
+  setAuthSessionState(true, data.email_verified, data.access_restricted);
   return data;
 }
 
@@ -55,7 +55,7 @@ export async function getMe(): Promise<UserWithHouseholdsOut> {
     throw buildApiError(response.status, error);
   }
 
-  setAuthSessionState(true, data.email_verified);
+  setAuthSessionState(true, data.email_verified, data.access_restricted);
 
   return data;
 }
@@ -112,7 +112,7 @@ export async function confirmEmailVerification(token: string): Promise<UserOut> 
     throw buildApiError(response.status, error);
   }
 
-  setAuthSessionState(true, data.email_verified);
+  setAuthSessionState(true, data.email_verified, data.access_restricted);
   return data;
 }
 
@@ -171,6 +171,6 @@ export async function confirmPasswordReset(token: string, password: string): Pro
     throw buildApiError(response.status, error);
   }
 
-  setAuthSessionState(true, data.email_verified);
+  setAuthSessionState(true, data.email_verified, data.access_restricted);
   return data;
 }

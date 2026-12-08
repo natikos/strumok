@@ -14,6 +14,7 @@ export const ROUTES = {
   forgotPassword: "/forgot-password",
   history: "/history",
   join: "/join",
+  maintenance: "/maintenance",
   privacy: "/privacy",
   resetPassword: "/reset-password",
   root: "/",

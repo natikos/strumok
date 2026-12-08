@@ -54,6 +54,11 @@ const routes: RouteRecordRaw[] = [
     path: ROUTES.join,
   },
   {
+    component: () => import("@pages/auth/MaintenancePage.vue"),
+    meta: { authRequired: true },
+    path: ROUTES.maintenance,
+  },
+  {
     component: () => import("@pages/auth/PrivacyPage.vue"),
     path: ROUTES.privacy,
   },
@@ -106,8 +111,9 @@ registerSessionExpiredHandler(() => {
 router.beforeEach(async (to) => {
   await authReady;
 
-  const { isAuthenticated, isEmailVerified } = getAuthSessionState();
+  const { isAccessRestricted, isAuthenticated, isEmailVerified } = getAuthSessionState();
   const isGoingToVerify = to.path === ROUTES.verifyEmail;
+  const isGoingToMaintenance = to.path === ROUTES.maintenance;
 
   if (isGoingToVerify && typeof to.query["token"] === "string") {
     return true;
@@ -118,12 +124,26 @@ router.beforeEach(async (to) => {
       return true;
     }
 
+    if (isAccessRestricted) {
+      return ROUTES.maintenance;
+    }
+
     return isEmailVerified ? ROUTES.root : ROUTES.verifyEmail;
   }
 
   if (to.meta["authRequired"]) {
     if (!isAuthenticated) {
       return ROUTES.auth;
+    }
+
+    // Soft-launch gate (#397): a gated resident sees the maintenance screen
+    // regardless of email verification -- it doesn't matter until they're let in.
+    if (isAccessRestricted) {
+      return isGoingToMaintenance ? true : ROUTES.maintenance;
+    }
+
+    if (isGoingToMaintenance) {
+      return ROUTES.root;
     }
 
     if (!isEmailVerified && !isGoingToVerify) {

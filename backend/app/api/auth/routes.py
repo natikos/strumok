@@ -56,7 +56,7 @@ from app.api.auth.throttle import (
     record_failure,
 )
 from app.api.deps import get_current_user, get_current_user_any_access
-from app.api.deps.auth import AUTH_CHALLENGE_HEADERS, is_access_restricted
+from app.api.deps.auth import AUTH_CHALLENGE_HEADERS
 from app.core.config import settings
 from app.db import get_session
 from app.db.models import User
@@ -98,15 +98,6 @@ LOGIN_RESPONSES: dict[int | str, dict[str, Any]] = {
         "content": {
             "application/json": {
                 "example": {"detail": "invalidCredentials"},
-            }
-        },
-    },
-    status.HTTP_403_FORBIDDEN: {
-        "description": "Credentials are valid, but the account isn't on the allowlist yet",
-        "model": ErrorOut,
-        "content": {
-            "application/json": {
-                "example": {"detail": "accessRestricted"},
             }
         },
     },
@@ -309,13 +300,12 @@ def login(
         ) from exc
 
     try:
+        # Same outcome as /join for a gated account: sign in and let the
+        # frontend route to the maintenance screen via access_restricted,
+        # instead of a dead end on the login form.
         user = authenticate_user(
             session=session, email=payload.email, password=payload.password
         )
-        if is_access_restricted(user):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="accessRestricted"
-            )
         set_auth_cookie(response, token=create_access_token(user))
 
         return UserOut.from_user(user)
