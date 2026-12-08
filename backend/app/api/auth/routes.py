@@ -55,8 +55,8 @@ from app.api.auth.throttle import (
     check_not_throttled,
     record_failure,
 )
-from app.api.deps import get_current_user
-from app.api.deps.auth import AUTH_CHALLENGE_HEADERS
+from app.api.deps import get_current_user, get_current_user_any_access
+from app.api.deps.auth import AUTH_CHALLENGE_HEADERS, is_access_restricted
 from app.core.config import settings
 from app.db import get_session
 from app.db.models import User
@@ -98,6 +98,15 @@ LOGIN_RESPONSES: dict[int | str, dict[str, Any]] = {
         "content": {
             "application/json": {
                 "example": {"detail": "invalidCredentials"},
+            }
+        },
+    },
+    status.HTTP_403_FORBIDDEN: {
+        "description": "Credentials are valid, but the account isn't on the allowlist yet",
+        "model": ErrorOut,
+        "content": {
+            "application/json": {
+                "example": {"detail": "accessRestricted"},
             }
         },
     },
@@ -303,6 +312,10 @@ def login(
         user = authenticate_user(
             session=session, email=payload.email, password=payload.password
         )
+        if is_access_restricted(user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="accessRestricted"
+            )
         set_auth_cookie(response, token=create_access_token(user))
 
         return UserOut.from_user(user)
@@ -374,7 +387,7 @@ def logout(
 
 @router.get("/me", response_model=UserWithHouseholdsOut, responses=ME_RESPONSES)
 def me(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_any_access),
     session: Session = Depends(get_session),
 ) -> UserWithHouseholdsOut:
     households = list_user_households(session=session, user=current_user)
