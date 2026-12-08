@@ -203,8 +203,9 @@ voids its siblings, so the credit returns to the queue. Payer name and purpose n
 reach `Payment.note` or the audit log.
 
 **Matching** (`backend/app/api/bank/matching`) is deterministic, computed on
-read, no LLM. The main signal is the `STR-<household id>` reference in the
-purpose (several for a split); tax IDs and IBANs are never used,
+read, no LLM. The main signal is a reference in the purpose: a leading `<household id> <surname>`
+(the Pay sheet format, counted only when that plot's surname follows the number), or a
+legacy `STR-<household id>` (several for a split); tax IDs and IBANs are never used,
 since every resident pays through the Pay sheet, which fills the reference in.
 **Temporary name fallback:** a credit with no `STR-` reference is suggested (source
 `name`) the one active household whose surname (the first word of its `name`)
@@ -219,7 +220,7 @@ the Pay sheet.
 A lone reference is booked by the automatic confirmation above; several
 references only pre-fill the confirm dialog for the admin; a credit with no reference
 and no name match waits in the queue unmatched. The Pay sheet's
-purpose carries only the `STR-<id>` of the plot being paid, i.e. the current
+purpose reads `<id> <payer surname>` and names only the id of the plot being paid, i.e. the current
 plot (or, with no plot left, the gave-up plots that owe), so the amount and the
 reference agree (`frontend/src/shared/utils/paymentPurpose.ts` mirrors `household_reference`).
 
