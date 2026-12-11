@@ -53,6 +53,7 @@
 
   import { useCurrentHousehold } from "@/features/households/useCurrentHousehold";
   import { useHouseholdTenures } from "@/features/households/useHouseholdTenures";
+  import { getMe } from "@shared/api/auth";
   import {
     type BalanceOut,
     getBalance,
@@ -60,7 +61,6 @@
     listStatements,
     type PaymentDetailsOut,
   } from "@shared/api/billing";
-  import { formatPeriodMonth } from "@shared/utils/billing-period";
   import { APP_LOCALE, formatUah, toDecimal } from "@shared/utils/format";
   import { paymentPurpose } from "@shared/utils/paymentPurpose";
 
@@ -79,8 +79,8 @@
   // This month's running estimate: payable once the reading is in, ahead of the
   // close. Payments settle the oldest months first, so any excess is a credit.
   const provisional = ref(0);
-  // Newest month on the statement, named in the payment comment.
-  const latestPeriod = ref<string | null>(null);
+  // The payer's surname leads the payment purpose so the accountant can read it.
+  const surname = ref("");
   const isPayOpen = ref(false);
   const isLoading = ref(true);
   const error = ref<string | null>(null);
@@ -112,14 +112,10 @@
   const payAmount = computed(() => ownBalance.value.toFixed(2));
   const payComment = computed(() =>
     paymentPurpose(
-      hasCurrent.value && latestPeriod.value
-        ? t("balance.payPurposePeriod", {
-            month: formatPeriodMonth(latestPeriod.value, locale, { month: "long", year: "numeric" }),
-          })
-        : t("balance.payPurposeLabel"),
       hasCurrent.value
         ? (current.value ? [current.value.id] : [])
-        : owingPast.value.map((p) => p.household_id)
+        : owingPast.value.map((p) => p.household_id),
+      surname.value
     )
   );
   const householdName = computed(() =>
@@ -149,13 +145,14 @@
       ]);
       balance.value = loaded;
       const open = lines.find((line) => line.status === "provisional");
-      latestPeriod.value = lines.reduce<string | null>(
-        (max, line) => (max === null || line.period > max ? line.period : max),
-        null
-      );
       provisional.value = open ? toDecimal(open.total_uah) : 0;
       // Paying is optional: if the details can't load, just hide the action.
-      paymentDetails.value = await getPaymentDetails().catch(() => null);
+      const [details, me] = await Promise.all([
+        getPaymentDetails().catch(() => null),
+        getMe().catch(() => null),
+      ]);
+      paymentDetails.value = details;
+      surname.value = me?.last_name ?? "";
     } catch {
       // Never fall through to "all paid up" when we simply don't know.
       balance.value = null;
