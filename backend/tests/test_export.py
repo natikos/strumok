@@ -149,7 +149,7 @@ class TestAccess:
 
 
 class TestReconciliation:
-    def test_total_column_sums_to_the_bill_exactly(
+    def test_total_column_is_each_households_flat_tariff_not_a_share_of_the_bill(
         self, client, session: Session
     ) -> None:
         _admin(client, session)
@@ -159,10 +159,14 @@ class TestReconciliation:
 
         header, body = rows[0], rows[1:]
         assert len(body) == 3
-        total = sum(D(r[header.index("total_uah")]) for r in body)
-        assert total == D("1000.01")
+        # usage x 1.37, rounded once per household; the 1000.01 bill is not spread.
+        assert sorted(D(r[header.index("total_uah")]) for r in body) == [
+            D("23.29"),
+            D("138.37"),
+            D("319.21"),
+        ]
 
-    def test_ua_format_totals_parse_back_to_the_bill(
+    def test_ua_format_totals_use_decimal_commas_and_match_the_tariff(
         self, client, session: Session
     ) -> None:
         _admin(client, session)
@@ -171,7 +175,11 @@ class TestReconciliation:
         rows = _parse(client.get(f"/admin/export/period/{PERIOD}?format=ua"), ";")
 
         idx = rows[0].index("total_uah")
-        assert sum(D(r[idx].replace(",", ".")) for r in rows[1:]) == D("1000.01")
+        assert sorted(D(r[idx].replace(",", ".")) for r in rows[1:]) == [
+            D("23.29"),
+            D("138.37"),
+            D("319.21"),
+        ]
         assert {r[1] for r in rows[1:]} == {"Сад А", "Сад Б", "Сад В"}
 
 

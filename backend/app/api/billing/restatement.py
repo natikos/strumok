@@ -162,6 +162,21 @@ def _inputs_with_overrides(
                 (household_id, previous.period),
                 (previous.day_meter_value, previous.night_meter_value),
             )
+        last_real = session.exec(
+            select(MeterReading)
+            .where(MeterReading.household_id == household_id)
+            .where(MeterReading.period < period)
+            .where(MeterReading.source != "estimate")
+            .order_by(desc(MeterReading.period))
+        ).first()
+        real_values = (
+            corrections.readings.get(
+                (household_id, last_real.period),
+                (last_real.day_meter_value, last_real.night_meter_value),
+            )
+            if last_real is not None
+            else None
+        )
         day_usage, night_usage = usage_since(
             session=session,
             household_id=household_id,
@@ -170,6 +185,7 @@ def _inputs_with_overrides(
             previous_is_estimate=after_estimate,
             day=day,
             night=night,
+            last_real_values=real_values,
         )
         inputs.append(
             ChargeInput(

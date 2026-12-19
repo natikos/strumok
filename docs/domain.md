@@ -6,7 +6,7 @@ same change that adds or changes a concept, not as separate cleanup later.
 
 Contents: [Language](#language) · [Core concepts](#core-concepts) · [Submission window](#submission-window) ·
 [Billing ledger](#billing-ledger) · [Closing a period](#closing-a-period) ·
-[Estimates and the penalty](#estimates-and-the-penalty) ·
+[Estimates](#estimates) ·
 [Baselines and meter replacement](#baselines-and-meter-replacement) ·
 [Ownership](#ownership) · [Balances and payments](#balances-and-payments) ·
 [Bank statements](#bank-statements) · [Shortfall notices](#shortfall-notices) ·
@@ -62,25 +62,41 @@ does not enforce the window.
 ## Closing a period
 
 - Closing needs the utility bill (`PUT /admin/periods/{period}/bill`).
-- The bill minus the sum of tariff is split across households pro-rata by usage
-  (largest remainder), so charges equal the bill exactly.
+- Charges are a **flat tariff**: usage × rate, rounded once. The bill is not
+  spread over households. The gap between the bill and the sum of tariffs
+  (`loss_uah`, possibly negative) is shown to the administrator as information
+  and billed to nobody; the `loss_share`, `penalty` and `penalty_credit` columns
+  of new charges are always 0.00 (older rows keep their values).
 - `POST /admin/periods/{period}/close` closes the period.
 
-## Estimates and the penalty
+## Estimates
 
 At close, `create_estimates` writes a `source='estimate'` reading for each active
-household that has a reading history but none for the period (owner or not).
+household that has a reading history but none for the period (owner or not). It
+is a virtual cumulative value: the previous reading plus the estimated usage.
 
-- The estimate is a virtual cumulative value: previous reading plus the last real
-  month's usage. If there is no usage history (or it was zero), it is the median of
-  the period's real submissions. The next real reading trues it up.
-- Households with no reading at all are skipped.
-- The close response lists `unowned_estimated` households (estimated, no owner, so
-  the charge has `owner_user_id=None`); the admin close card shows them as a warning.
-- An estimated household pays a **30% penalty on its estimated tariff only** (not
-  its loss share). The penalties are credited pro-rata by usage to the households
-  that submitted, so charges still equal the bill. If nobody submitted, there is
-  no penalty.
+- **Estimated usage** = the average real monthly usage over the last 12 months
+  (day and night separately) × 1.30, rounded once to 2 decimals
+  (`estimate_usage`). Only *real* months count: a month is eligible when its
+  reading is real and follows a real reading of the immediately preceding month
+  (estimated, trued-up and gap months are skipped). The history belongs to the
+  plot, not the owner. The charge is the plain tariff of that usage.
+- The 30% is a **deferral, not a penalty**: the next real reading is measured
+  against the virtual one, so the over-estimate comes back as a credit (usage can
+  be negative). The credit never exceeds what was estimated: against an
+  estimate, a real reading below the last *real* reading counts as that value
+  (`last_real_value`), so a typo cannot become free kWh.
+- The estimate is **zero** (a reading equal to the previous one, billed 0.00)
+  when the previous month was itself estimated (never two estimates in a row;
+  the next real reading then covers all the months), when it is worth less than
+  50 UAH (`ESTIMATE_MIN_CHARGE_UAH`), or when there is no real month to average.
+  A plot that hardly consumes therefore pays nothing, and a new plot with no
+  history is not billed. The co-op median fallback is gone.
+- Households with no reading at all are skipped; their ids go into the
+  `periodClosed` audit entry (`households_without_history`).
+- The close response lists `unowned_estimated` households (estimated, no owner,
+  so the charge has `owner_user_id=None`); the admin close card shows them as a
+  warning.
 
 ## Baselines and meter replacement
 

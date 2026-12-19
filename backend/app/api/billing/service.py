@@ -10,13 +10,18 @@ from app.api.electricity_rates.service import NoRateConfiguredError, get_effecti
 from app.core import audit
 from app.core.ownership import owner_at, period_end, tenure_start_period
 from app.core.domain import (
+    ESTIMATE_MIN_CHARGE_UAH,
+    ESTIMATE_WINDOW_MONTHS,
     ChargeInput,
     compute_period_statement,
     reconcile_period,
     current_billing_period,
     derive_usage,
     derive_usage_across_replacement,
+    estimate_usage,
+    money,
     period_window_closed,
+    previous_period,
 )
 from app.core.time import utc_now
 from app.db.models import (
@@ -94,10 +99,13 @@ def usage_since(
     previous_is_estimate: bool,
     day: Decimal,
     night: Decimal,
+    last_real_values: tuple[Decimal, Decimal] | None = None,
 ) -> tuple[Decimal, Decimal]:
     """Day and night kWh for `period` given the previous reading's values.
     A meter replacement recorded for the period splits the usage across the
-    old and the new meter."""
+    old and the new meter. `last_real_values` floors a true-up against an
+    estimate (see `derive_usage`)."""
+    real_day, real_night = last_real_values if last_real_values else (None, None)
     segment = get_meter_segment(
         session=session, household_id=household_id, period=period
     )
@@ -110,6 +118,7 @@ def usage_since(
                 old_final=segment.old_final_day,
                 new_start=segment.new_start_day,
                 previous_is_estimate=previous_is_estimate,
+                last_real_value=real_day,
             ),
             derive_usage_across_replacement(
                 prev_night,
@@ -117,11 +126,22 @@ def usage_since(
                 old_final=segment.old_final_night,
                 new_start=segment.new_start_night,
                 previous_is_estimate=previous_is_estimate,
+                last_real_value=real_night,
             ),
         )
     return (
-        derive_usage(prev_day, day, previous_is_estimate=previous_is_estimate),
-        derive_usage(prev_night, night, previous_is_estimate=previous_is_estimate),
+        derive_usage(
+            prev_day,
+            day,
+            previous_is_estimate=previous_is_estimate,
+            last_real_value=real_day,
+        ),
+        derive_usage(
+            prev_night,
+            night,
+            previous_is_estimate=previous_is_estimate,
+            last_real_value=real_night,
+        ),
     )
 
 
@@ -146,7 +166,27 @@ def derive_reading_usage(
         previous_is_estimate=previous is not None and previous.source == "estimate",
         day=reading.day_meter_value,
         night=reading.night_meter_value,
+        last_real_values=last_real_values(
+            session=session,
+            household_id=reading.household_id,
+            before_period=reading.period,
+        ),
     )
+
+
+def last_real_values(
+    *, session: Session, household_id: int, before_period: str
+) -> tuple[Decimal, Decimal] | None:
+    """Meter values of the household's latest non-estimate reading before
+    `before_period`: the floor a true-up is measured from."""
+    real = session.exec(
+        select(MeterReading)
+        .where(MeterReading.household_id == household_id)
+        .where(MeterReading.period < before_period)
+        .where(MeterReading.source != "estimate")
+        .order_by(desc(MeterReading.period))
+    ).first()
+    return (real.day_meter_value, real.night_meter_value) if real else None
 
 
 def provisional_line(*, session: Session, household_id: int) -> StatementLineOut | None:
@@ -232,22 +272,82 @@ def list_statements(
     return [provisional, *lines] if provisional else lines
 
 
-def _median(values: list[Decimal]) -> Decimal:
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2
+def _eligible_monthly_usages(
+    *, session: Session, household_id: int, period: str
+) -> list[tuple[Decimal, Decimal]]:
+    """Real (day, night) usage of the household's last ESTIMATE_WINDOW_MONTHS
+    months before `period`. A month counts only if its reading is real and
+    follows a real reading of the immediately preceding month, so months that
+    were estimated, trued up or have a gap say nothing about how much the plot
+    really uses."""
+    first = period
+    for _ in range(ESTIMATE_WINDOW_MONTHS):
+        first = previous_period(first)
+    readings = {
+        r.period: r
+        for r in session.exec(
+            select(MeterReading)
+            .where(MeterReading.household_id == household_id)
+            .where(MeterReading.period < period)
+            .where(MeterReading.period >= previous_period(first))
+        )
+    }
+    usages = []
+    for r in readings.values():
+        before = readings.get(previous_period(r.period))
+        if (
+            r.period < first
+            or r.source == "estimate"
+            or before is None
+            or before.source == "estimate"
+        ):
+            continue
+        usages.append(
+            usage_since(
+                session=session,
+                household_id=household_id,
+                period=r.period,
+                previous_values=(before.day_meter_value, before.night_meter_value),
+                previous_is_estimate=False,
+                day=r.day_meter_value,
+                night=r.night_meter_value,
+            )
+        )
+    return usages
 
 
-def create_estimates(*, session: Session, period: str) -> list[MeterReading]:
+def households_without_history(*, session: Session, period: str) -> list[Household]:
+    """Active households with no reading for `period` and none before it: there
+    is nothing to estimate from, so they are not billed (the administrator is
+    warned)."""
+    have_any = set(
+        session.exec(
+            select(MeterReading.household_id).where(MeterReading.period <= period)
+        )
+    )
+    return [
+        h
+        for h in session.exec(select(Household).where(Household.is_active))
+        if h.id not in have_any
+    ]
+
+
+def create_estimates(
+    *,
+    session: Session,
+    period: str,
+    day_rate_uah: Decimal,
+    night_rate_uah: Decimal,
+) -> list[MeterReading]:
     """Writes an estimate for every active household that has a reading history
     but none for `period`. Its meter values are virtual cumulative values: the
-    previous reading plus the estimated usage (last real month's usage, or the
-    co-op median when there's no usage history yet), so the next real reading
-    is measured against them and the over- or under-estimate is trued up.
-    Households with no reading at all (none, not even a baseline) have nothing
-    to anchor to and are skipped."""
+    previous reading plus the estimated usage (see `estimate_usage`), so the
+    next real reading is measured against them and the 30% markup is returned
+    when it is trued up. The estimate is zero (a reading equal to the previous
+    one, billed 0.00) when the month before was itself estimated, when it is
+    worth less than ESTIMATE_MIN_CHARGE_UAH, or when there is no real month to
+    average. Households with no reading at all have nothing to anchor to and
+    are skipped."""
     have_reading = set(
         session.exec(
             select(MeterReading.household_id).where(MeterReading.period == period)
@@ -258,25 +358,6 @@ def create_estimates(*, session: Session, period: str) -> list[MeterReading]:
         for h in session.exec(select(Household).where(Household.is_active))
         if h.id not in have_reading
     ]
-
-    usages_this_period = [
-        derive_reading_usage(session=session, reading=reading)
-        for reading in session.exec(
-            select(MeterReading).where(
-                MeterReading.period == period, MeterReading.source != "estimate"
-            )
-        )
-    ]
-    median_day = (
-        _median([d for d, _ in usages_this_period])
-        if usages_this_period
-        else Decimal("0")
-    )
-    median_night = (
-        _median([n for _, n in usages_this_period])
-        if usages_this_period
-        else Decimal("0")
-    )
 
     created = []
     for household in candidates:
@@ -290,27 +371,28 @@ def create_estimates(*, session: Session, period: str) -> list[MeterReading]:
         )
         if not history:
             continue
-
-        last_real_index = next(
-            (i for i, r in enumerate(history) if r.source != "estimate"), None
-        )
-        usage = None
-        if last_real_index is not None and last_real_index + 1 < len(history):
-            real = history[last_real_index]
-            before = history[last_real_index + 1]
-            usage = (
-                max(real.day_meter_value - before.day_meter_value, Decimal("0")),
-                max(real.night_meter_value - before.night_meter_value, Decimal("0")),
-            )
-        if usage is None or usage == (Decimal("0"), Decimal("0")):
-            usage = (max(median_day, Decimal("0")), max(median_night, Decimal("0")))
-
         base = history[0]
+
+        day = night = Decimal("0.00")
+        estimated_last_month = (
+            base.period == previous_period(period) and base.source == "estimate"
+        )
+        if not estimated_last_month:
+            day, night = estimate_usage(
+                _eligible_monthly_usages(
+                    session=session, household_id=household.id, period=period
+                )
+            )
+            if money(day * day_rate_uah + night * night_rate_uah) < (
+                ESTIMATE_MIN_CHARGE_UAH
+            ):
+                day = night = Decimal("0.00")
+
         reading = MeterReading(
             household_id=household.id,
             period=period,
-            day_meter_value=base.day_meter_value + usage[0],
-            night_meter_value=base.night_meter_value + usage[1],
+            day_meter_value=base.day_meter_value + day,
+            night_meter_value=base.night_meter_value + night,
             source="estimate",
         )
         session.add(reading)
@@ -429,7 +511,13 @@ def close_period(
     if unreviewed and not acknowledge_flags:
         raise PeriodHasUnreviewedReadingsError
 
-    estimated = create_estimates(session=session, period=period)
+    without_history = households_without_history(session=session, period=period)
+    estimated = create_estimates(
+        session=session,
+        period=period,
+        day_rate_uah=rate.day_rate_uah,
+        night_rate_uah=rate.night_rate_uah,
+    )
     inputs = charge_inputs_for_period(session=session, period=period)
 
     charges = [
@@ -473,6 +561,7 @@ def close_period(
             "rate_id": rate.id,
             "unreviewed_readings_acknowledged": unreviewed,
             "households_estimated": len(estimated),
+            "households_without_history": [h.id for h in without_history],
         },
     )
     session.commit()
@@ -638,7 +727,7 @@ def get_reconciliation(*, session: Session, period: str) -> PeriodReconciliation
         computed = {line.household_id: line for line in result.lines}
         total_tariff = result.total_tariff_uah
         loss = result.loss_uah
-        remainder_ids = result.remainder_household_ids
+        remainder_ids: list[int] = []
     else:
         # Backfilled history has no rate on record: the stored amounts are final.
         computed = {}

@@ -223,21 +223,22 @@ class TestBillAndReconciliation:
         assert response.json()["detail"] == "billNotEntered"
         assert session.exec(select(HouseholdCharge)).all() == []
 
-    def test_closing_splits_the_loss_so_charges_equal_the_bill(
+    def test_closing_bills_the_flat_tariff_and_does_not_spread_the_loss(
         self, client, session: Session
     ) -> None:
         _admin(client, session)
         a, b = self._two_households(session)
-        _bill(client, total="500.00")  # tariff 400 + loss 100
+        _bill(client, total="500.00")  # tariff 400, unbilled difference 100
 
         assert client.post(f"/admin/periods/{PAST}/close", json=BODY).status_code == 200
 
         charges = {
             c.household_id: c for c in session.exec(select(HouseholdCharge)).all()
         }
-        assert charges[a.id].loss_share_uah == D("25.00")
-        assert charges[b.id].loss_share_uah == D("75.00")
-        assert sum(c.total_uah for c in charges.values()) == D("500.00")
+        assert charges[a.id].loss_share_uah == D("0.00")
+        assert charges[b.id].loss_share_uah == D("0.00")
+        assert charges[a.id].total_uah == D("100.00")
+        assert charges[b.id].total_uah == D("300.00")
 
     def test_reconciliation_matches_the_stored_charges_after_close(
         self, client, session: Session
@@ -252,8 +253,10 @@ class TestBillAndReconciliation:
 
         assert before["status"] == "open" and after["status"] == "closed"
         assert before["lines"] == after["lines"]
-        assert after["variance_uah"] == "0.00"
+        assert after["shares_total_uah"] == "400.00"
+        assert after["variance_uah"] == "-100.00"  # billed total minus the bill
         assert after["loss_uah"] == "100.00"
+        assert after["remainder_household_names"] == []
         assert after["total_usage_kwh"] == "400.00"
 
     def test_bill_is_audited_replaceable_and_locked_once_closed(
