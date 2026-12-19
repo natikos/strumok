@@ -423,7 +423,17 @@ class TestDefaultZeroBaseline:
     ) -> None:
         _, household_id = self._create(client, session)
 
-        created = create_estimates(session=session, period=CURRENT)
+        created = create_estimates(
+            session=session,
+            period=CURRENT,
+            day_rate_uah=D("4.32"),
+            night_rate_uah=D("2.16"),
+        )
 
         estimate = next(r for r in created if r.household_id == household_id)
         assert (estimate.period, estimate.source) == (CURRENT, "estimate")
+        # No real history: nothing is billed, the meter stays at its baseline.
+        assert (estimate.day_meter_value, estimate.night_meter_value) == (
+            D("0"),
+            D("0"),
+        )

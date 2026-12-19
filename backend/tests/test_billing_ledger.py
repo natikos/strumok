@@ -288,3 +288,66 @@ class TestLossAllocation:
 
         assert result.loss_uah is None
         assert result.lines[0].total_uah == D("20.00")
+
+
+class TestEstimateUsage:
+    def test_no_eligible_month_means_no_basis_so_zero(self) -> None:
+        from app.core.domain import estimate_usage
+
+        assert estimate_usage([]) == (D("0.00"), D("0.00"))
+
+    def test_one_month_is_that_month_plus_thirty_percent(self) -> None:
+        from app.core.domain import estimate_usage
+
+        assert estimate_usage([(D("100"), D("40"))]) == (D("130.00"), D("52.00"))
+
+    def test_several_months_are_averaged_before_the_markup(self) -> None:
+        from app.core.domain import estimate_usage
+
+        months = [(D("10"), D("5")), (D("50"), D("0")), (D("30"), D("1"))]
+        assert estimate_usage(months) == (D("39.00"), D("2.60"))
+
+    def test_rounding_happens_once_at_the_end_not_on_the_average(self) -> None:
+        from app.core.domain import estimate_usage
+
+        # (1+1+2) x 1.30 / 3 = 1.7333 -> 1.73
+        three = [(D("1"), D("0")), (D("1"), D("0")), (D("2"), D("0"))]
+        assert estimate_usage(three)[0] == D("1.73")
+        # 1 x 1.30 / 7 = 0.1857 -> 0.19; rounding the average first
+        # (0.14 x 1.30 = 0.182) would give 0.18.
+        seven = [(D("1"), D("0"))] + [(D("0"), D("0"))] * 6
+        assert estimate_usage(seven)[0] == D("0.19")
+
+    def test_a_half_cent_rounds_up(self) -> None:
+        from app.core.domain import estimate_usage
+
+        # 0.05 x 1.30 = 0.065 -> 0.07 (half-up, not banker's 0.06)
+        assert estimate_usage([(D("0.05"), D("0.15"))]) == (D("0.07"), D("0.20"))
+
+
+class TestDeriveUsageFloor:
+    def test_a_real_reading_between_the_last_real_and_the_estimate_is_a_credit(
+        self,
+    ) -> None:
+        # last real 50, estimate 115, real 80: 35 kWh credited back.
+        assert derive_usage(
+            D("115"), D("80"), previous_is_estimate=True, last_real_value=D("50")
+        ) == D("-35")
+
+    def test_a_real_reading_below_the_last_real_one_credits_at_most_the_estimate(
+        self,
+    ) -> None:
+        # 10 is a typo or a swapped meter: credit only 115 - 50 = 65.
+        assert derive_usage(
+            D("115"), D("10"), previous_is_estimate=True, last_real_value=D("50")
+        ) == D("-65")
+
+    def test_without_a_floor_a_lower_reading_after_an_estimate_is_fully_credited(
+        self,
+    ) -> None:
+        assert derive_usage(D("115"), D("10"), previous_is_estimate=True) == D("-105")
+
+    def test_the_floor_does_not_change_a_real_previous_reading(self) -> None:
+        assert derive_usage(
+            D("100"), D("10"), previous_is_estimate=False, last_real_value=D("50")
+        ) == D("0")

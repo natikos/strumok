@@ -1,4 +1,6 @@
 from .billing import (
+    ESTIMATE_MIN_CHARGE_UAH,
+    ESTIMATE_WINDOW_MONTHS,
     SUBMISSION_DEADLINE_DAY,
     SUBMISSION_OPEN_DAY,
     ChargeInput,
@@ -9,6 +11,7 @@ from .billing import (
     derive_usage,
     derive_usage_across_replacement,
     detect_review_reason,
+    estimate_usage,
     median,
     money,
     next_period,
@@ -18,6 +21,9 @@ from .billing import (
 )
 
 __all__ = [
+    "ESTIMATE_MIN_CHARGE_UAH",
+    "ESTIMATE_WINDOW_MONTHS",
+    "estimate_usage",
     "SUBMISSION_DEADLINE_DAY",
     "SUBMISSION_OPEN_DAY",
     "ChargeInput",

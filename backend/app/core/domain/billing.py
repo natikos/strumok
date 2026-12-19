@@ -63,16 +63,21 @@ def derive_usage(
     value: Decimal,
     *,
     previous_is_estimate: bool = False,
+    last_real_value: Decimal | None = None,
 ) -> Decimal:
     """kWh used since the previous reading. The first reading is a baseline
     (no usage), and a meter that reads lower than before counts as zero.
 
     Measured against an *estimate*, a lower real reading is a true-up, not a
     meter fault: the difference stays negative so the over-estimate comes back
-    as a credit instead of being clamped away."""
+    as a credit instead of being clamped away. The credit never exceeds what
+    was estimated: a reading below the last *real* one (`last_real_value`) is
+    treated as that value, so a typo can't turn into free kWh."""
     if previous_value is None:
         return Decimal("0")
     if previous_is_estimate:
+        if last_real_value is not None:
+            value = max(value, last_real_value)
         return value - previous_value
     return max(value - previous_value, Decimal("0"))
 
@@ -84,13 +89,44 @@ def derive_usage_across_replacement(
     old_final: Decimal,
     new_start: Decimal,
     previous_is_estimate: bool = False,
+    last_real_value: Decimal | None = None,
 ) -> Decimal:
     """kWh in a period where the meter was replaced: what the old meter
     recorded after the previous reading, plus what the new one recorded since
     its starting value."""
     return derive_usage(
-        previous_value, old_final, previous_is_estimate=previous_is_estimate
+        previous_value,
+        old_final,
+        previous_is_estimate=previous_is_estimate,
+        last_real_value=last_real_value,
     ) + max(value - new_start, Decimal("0"))
+
+
+# A household that did not submit is billed on an estimate: its average real
+# monthly usage over the last ESTIMATE_WINDOW_MONTHS, marked up 30%. The markup
+# is returned as a true-up when the next real reading is measured against the
+# estimated (virtual) one, so it is a deferral, not a penalty.
+ESTIMATE_WINDOW_MONTHS = 12
+ESTIMATE_MARKUP = Decimal("1.30")
+# An estimate worth less than this is not worth billing: it becomes zero.
+ESTIMATE_MIN_CHARGE_UAH = Decimal("50.00")
+
+
+def estimate_usage(
+    monthly_usage: Sequence[tuple[Decimal, Decimal]],
+) -> tuple[Decimal, Decimal]:
+    """Day and night kWh to estimate from the real (day, night) usage of the
+    eligible months: the average of each, times ESTIMATE_MARKUP, rounded once to
+    2 decimals. No eligible month means no basis, so (0, 0)."""
+    count = len(monthly_usage)
+    if count == 0:
+        return Decimal("0.00"), Decimal("0.00")
+    day = sum((d for d, _ in monthly_usage), Decimal("0"))
+    night = sum((n for _, n in monthly_usage), Decimal("0"))
+    return (
+        (day * ESTIMATE_MARKUP / count).quantize(CENT, rounding=ROUND_HALF_UP),
+        (night * ESTIMATE_MARKUP / count).quantize(CENT, rounding=ROUND_HALF_UP),
+    )
 
 
 def money(amount: Decimal) -> Decimal:

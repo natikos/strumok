@@ -6,8 +6,10 @@ from decimal import Decimal
 
 from sqlmodel import Session, select
 
+from app.api.billing.restatement import Corrections, _inputs_with_overrides
+from app.api.billing.service import charge_inputs_for_period
 from app.core.domain import ChargeInput, derive_usage, reconcile_period
-from app.db.models import HouseholdCharge, MeterReading
+from app.db.models import AuditLog, HouseholdCharge, MeterReading
 from tests.factories import (
     authenticate,
     make_electricity_rate,
@@ -138,7 +140,8 @@ class TestEstimatesAtClose:
             )
         ).one()
         assert estimate.source == "estimate"
-        assert estimate.day_meter_value == D("100")  # virtual: 50 + 50 estimated
+        # virtual: 50 + average real usage (50) x 1.30
+        assert estimate.day_meter_value == D("115.00")
         charges = {
             c.household_id: c
             for c in session.exec(
@@ -147,7 +150,8 @@ class TestEstimatesAtClose:
         }
         assert charges[sleeper.id].is_estimated is True
         assert charges[sleeper.id].penalty_uah == D("0.00")
-        assert charges[sleeper.id].total_uah == D("100.00")  # 50 kWh x 2
+        assert charges[sleeper.id].day_usage_kwh == D("65.00")
+        assert charges[sleeper.id].total_uah == D("130.00")  # 65 kWh x 2
         assert charges[regular.id].penalty_credit_uah == D("0.00")
         assert charges[regular.id].total_uah == D("100.00")
 
@@ -159,7 +163,7 @@ class TestEstimatesAtClose:
             session, household_id=regular.id, period="2024-03", day_meter_value="150"
         )
         _bill(client, "2024-03", "200.00")
-        _close(client, "2024-03")  # sleeper estimated at virtual 100
+        _close(client, "2024-03")  # sleeper estimated at virtual 115
         make_meter_reading(
             session, household_id=sleeper.id, period="2024-04", day_meter_value="120"
         )
@@ -176,8 +180,8 @@ class TestEstimatesAtClose:
                 select(HouseholdCharge).where(HouseholdCharge.period == "2024-04")
             )
         }
-        # 120 against the virtual 100, not against the real 50: no double billing.
-        assert april[sleeper.id].day_usage_kwh == D("20")
+        # 120 against the virtual 115, not against the real 50: no double billing.
+        assert april[sleeper.id].day_usage_kwh == D("5.00")
 
     def test_a_lower_real_reading_after_an_estimate_gives_negative_usage(
         self, client, session: Session
@@ -187,7 +191,7 @@ class TestEstimatesAtClose:
             session, household_id=regular.id, period="2024-03", day_meter_value="150"
         )
         _bill(client, "2024-03", "200.00")
-        _close(client, "2024-03")  # sleeper virtual 100
+        _close(client, "2024-03")  # sleeper virtual 115
         make_meter_reading(
             session, household_id=sleeper.id, period="2024-04", day_meter_value="80"
         )
@@ -204,12 +208,13 @@ class TestEstimatesAtClose:
                 select(HouseholdCharge).where(HouseholdCharge.period == "2024-04")
             )
         }
-        assert april[sleeper.id].day_usage_kwh == D("-20")
-        assert april[sleeper.id].tariff_uah == D("-40.00")  # a credit, not clamped to 0
-        assert april[sleeper.id].total_uah == D("-40.00")
+        # 80 is above the last real reading (50): credit of 115 - 80 = 35 kWh
+        assert april[sleeper.id].day_usage_kwh == D("-35.00")
+        assert april[sleeper.id].tariff_uah == D("-70.00")  # a credit, not clamped to 0
+        assert april[sleeper.id].total_uah == D("-70.00")
         assert april[regular.id].total_uah == D("100.00")  # 50 kWh x 2, flat
 
-    def test_no_usage_history_falls_back_to_the_median_never_zero(
+    def test_no_usage_history_is_estimated_at_zero_not_the_co_op_median(
         self, client, session: Session
     ) -> None:
         regular, _sleeper = _setup(client, session)
@@ -222,8 +227,9 @@ class TestEstimatesAtClose:
             period="2024-02",
             day_meter_value="500",
         )
+        # A neighbour submits a big reading: the median would be 5000 kWh.
         make_meter_reading(
-            session, household_id=regular.id, period="2024-03", day_meter_value="160"
+            session, household_id=regular.id, period="2024-03", day_meter_value="5100"
         )
         _bill(client, "2024-03", "300.00")
 
@@ -235,7 +241,15 @@ class TestEstimatesAtClose:
                 MeterReading.period == "2024-03",
             )
         ).one()
-        assert estimate.day_meter_value > D("500")
+        assert estimate.source == "estimate"
+        assert estimate.day_meter_value == D("500")
+        charge = session.exec(
+            select(HouseholdCharge).where(
+                HouseholdCharge.household_id == baseline_only.id,
+                HouseholdCharge.period == "2024-03",
+            )
+        ).one()
+        assert charge.total_uah == D("0.00")
 
     def test_inactive_households_are_not_estimated_and_never_submitted_ones_are_skipped(
         self, client, session: Session
@@ -339,3 +353,246 @@ class TestCurrentPeriodAndAdminStatus:
             next(r for r in rows if r["id"] == household.id)["submission_status"]
             == "estimated"
         )
+
+
+def _admin(client, session: Session, *, day_rate: str, night_rate: str = "0"):
+    authenticate(client, make_user(session, is_admin=True))
+    make_electricity_rate(session, day_rate_uah=day_rate, night_rate_uah=night_rate)
+
+
+def _readings(session: Session, household, series: dict, source: str = "resident"):
+    """`series` maps period -> day value or (day, night) values."""
+    for period, value in series.items():
+        day, night = value if isinstance(value, tuple) else (value, "0")
+        make_meter_reading(
+            session,
+            household_id=household.id,
+            period=period,
+            day_meter_value=day,
+            night_meter_value=night,
+            source=source,
+        )
+
+
+def _estimate_of(session: Session, household, period: str) -> MeterReading:
+    return session.exec(
+        select(MeterReading).where(
+            MeterReading.household_id == household.id,
+            MeterReading.period == period,
+        )
+    ).one()
+
+
+def _charge_of(session: Session, household, period: str) -> HouseholdCharge:
+    return session.exec(
+        select(HouseholdCharge).where(
+            HouseholdCharge.household_id == household.id,
+            HouseholdCharge.period == period,
+        )
+    ).one()
+
+
+def _close_with_bill(client, session: Session, period: str) -> None:
+    """Closing needs at least one reading in the period: a companion plot
+    always submits, so the household under test is the one that may miss."""
+    from app.db.models import Household
+
+    companion = session.exec(
+        select(Household).where(Household.name == "Companion")
+    ).first() or make_household(session, name="Companion")
+    make_meter_reading(session, household_id=companion.id, period=period)
+    _bill(client, period, "100.00")
+    assert _close(client, period).status_code == 200
+
+
+class TestEstimateBasis:
+    def test_only_the_last_12_months_count_across_a_year_boundary(
+        self, client, session: Session
+    ) -> None:
+        _admin(client, session, day_rate="10")
+        plot = make_household(session, name="Plot", user_id=make_user(session).id)
+        # 2024-05 used 1000 kWh (13 months before the close): outside the window.
+        # 2024-06 .. 2025-05 each used 10 kWh.
+        series = {"2024-04": "0", "2024-05": "1000"}
+        value = 1000
+        period = "2024-05"
+        for _ in range(12):
+            from app.core.domain import next_period
+
+            period = next_period(period)
+            value += 10
+            series[period] = str(value)
+        _readings(session, plot, series)
+
+        _close_with_bill(client, session, "2025-06")
+
+        # 10 x 1.30 = 13.00 (a 13th month would pull the average to ~86)
+        assert _estimate_of(session, plot, "2025-06").day_meter_value == D("1133.00")
+
+    def test_estimated_trued_up_and_gap_months_say_nothing_about_real_usage(
+        self, client, session: Session
+    ) -> None:
+        _admin(client, session, day_rate="2")
+        plot = make_household(session, name="Plot", user_id=make_user(session).id)
+        _readings(
+            session,
+            plot,
+            {"2024-01": "0", "2024-02": "20", "2024-04": "1000", "2024-05": "1040"},
+        )
+        _readings(session, plot, {"2024-03": "25"}, source="estimate")
+        _readings(session, plot, {"2024-07": "5000", "2024-08": "5060"})
+        # Eligible: Feb (20), May (40), Aug (60). Mar is an estimate, Apr is
+        # measured against an estimate, Jul follows a missing June.
+
+        _close_with_bill(client, session, "2024-09")
+
+        # avg 40 x 1.30 = 52.00
+        assert _estimate_of(session, plot, "2024-09").day_meter_value == D("5112.00")
+
+    def test_day_and_night_are_averaged_separately(
+        self, client, session: Session
+    ) -> None:
+        _admin(client, session, day_rate="2", night_rate="1")
+        plot = make_household(session, name="Plot", user_id=make_user(session).id)
+        _readings(
+            session,
+            plot,
+            {"2024-01": ("0", "0"), "2024-02": ("10", "4"), "2024-03": ("40", "4")},
+        )
+
+        _close_with_bill(client, session, "2024-04")
+
+        estimate = _estimate_of(session, plot, "2024-04")
+        assert (estimate.day_meter_value, estimate.night_meter_value) == (
+            D("66.00"),  # 40 + avg 20 x 1.30
+            D("6.60"),  # 4 + avg 2 x 1.30
+        )
+        assert _charge_of(session, plot, "2024-04").total_uah == D("54.60")
+
+
+class TestEstimateThreshold:
+    def _closed_with_usage(self, client, session: Session, usage: str):
+        _admin(client, session, day_rate="1.00")
+        plot = make_household(session, name="Plot", user_id=make_user(session).id)
+        _readings(session, plot, {"2024-01": "0", "2024-02": usage})
+        _close_with_bill(client, session, "2024-03")
+        return plot
+
+    def test_an_estimate_worth_just_under_50_uah_is_zero(
+        self, client, session: Session
+    ) -> None:
+        # 38.45 x 1.30 = 49.985 -> 49.99 UAH
+        plot = self._closed_with_usage(client, session, "38.45")
+
+        assert _estimate_of(session, plot, "2024-03").day_meter_value == D("38.45")
+        assert _charge_of(session, plot, "2024-03").total_uah == D("0.00")
+
+    def test_an_estimate_worth_exactly_50_uah_is_billed(
+        self, client, session: Session
+    ) -> None:
+        # 38.46 x 1.30 = 50.00 UAH on the nose
+        plot = self._closed_with_usage(client, session, "38.46")
+
+        assert _estimate_of(session, plot, "2024-03").day_meter_value == D("88.46")
+        assert _charge_of(session, plot, "2024-03").total_uah == D("50.00")
+
+
+class TestConsecutiveMisses:
+    def _two_misses_then_a_real_reading(self, client, session: Session):
+        _admin(client, session, day_rate="2")
+        plot = make_household(session, name="Plot", user_id=make_user(session).id)
+        _readings(session, plot, {"2024-01": "0", "2024-02": "100"})
+        _close_with_bill(client, session, "2024-03")
+        _close_with_bill(client, session, "2024-04")
+        return plot
+
+    def test_the_second_missed_month_in_a_row_is_zero(
+        self, client, session: Session
+    ) -> None:
+        plot = self._two_misses_then_a_real_reading(client, session)
+
+        assert _estimate_of(session, plot, "2024-03").day_meter_value == D("230.00")
+        second = _estimate_of(session, plot, "2024-04")
+        assert second.source == "estimate"
+        assert second.day_meter_value == D("230.00")
+        assert _charge_of(session, plot, "2024-03").total_uah == D("260.00")
+        assert _charge_of(session, plot, "2024-04").total_uah == D("0.00")
+
+    def test_the_real_reading_after_two_misses_bills_both_months_once(
+        self, client, session: Session
+    ) -> None:
+        plot = self._two_misses_then_a_real_reading(client, session)
+        # Real consumption since February: 160 kWh (100 -> 260).
+        _readings(session, plot, {"2024-05": "260"})
+
+        _close_with_bill(client, session, "2024-05")
+
+        may = _charge_of(session, plot, "2024-05")
+        assert may.day_usage_kwh == D("30.00")  # 260 against the virtual 230
+        billed = sum(
+            _charge_of(session, plot, p).day_usage_kwh
+            for p in ("2024-03", "2024-04", "2024-05")
+        )
+        assert billed == D("160.00")  # equals the meter's real movement
+
+
+class TestNoHistory:
+    def test_a_household_with_no_reading_at_all_is_skipped_and_reported(
+        self, client, session: Session
+    ) -> None:
+        _admin(client, session, day_rate="2")
+        regular = make_household(session, name="Regular", user_id=make_user(session).id)
+        newcomer = make_household(session, name="Newcomer")  # no readings
+        _readings(session, regular, {"2024-02": "0", "2024-03": "10"})
+
+        _close_with_bill(client, session, "2024-03")
+
+        assert (
+            session.exec(
+                select(MeterReading).where(MeterReading.household_id == newcomer.id)
+            ).all()
+            == []
+        )
+        entry = session.exec(
+            select(AuditLog).where(
+                AuditLog.action == "periodClosed", AuditLog.period == "2024-03"
+            )
+        ).one()
+        assert entry.after["households_without_history"] == [newcomer.id]
+
+
+class TestRestatementAgreesWithClose:
+    def test_re_deriving_a_closed_estimated_month_gives_the_stored_charge(
+        self, client, session: Session
+    ) -> None:
+        _admin(client, session, day_rate="2.37", night_rate="1.19")
+        plot = make_household(session, name="Plot", user_id=make_user(session).id)
+        _readings(
+            session,
+            plot,
+            {"2024-01": ("0", "0"), "2024-02": ("101.7", "33.3")},
+        )
+        _close_with_bill(client, session, "2024-03")  # estimated
+        # Real reading below the last real one (typo): credit capped at the estimate.
+        _readings(session, plot, {"2024-04": ("90", "20")})
+        _close_with_bill(client, session, "2024-04")
+
+        for period in ("2024-03", "2024-04"):
+            stored = _charge_of(session, plot, period)
+            from_readings = reconcile_period(
+                charge_inputs_for_period(session=session, period=period),
+                day_rate_uah=D("2.37"),
+                night_rate_uah=D("1.19"),
+            ).lines[0]
+            restated = reconcile_period(
+                _inputs_with_overrides(
+                    session=session, period=period, corrections=Corrections()
+                ),
+                day_rate_uah=D("2.37"),
+                night_rate_uah=D("1.19"),
+            ).lines[0]
+            assert from_readings.total_uah == stored.total_uah
+            assert restated.total_uah == stored.total_uah
+            assert restated.day_usage_kwh == stored.day_usage_kwh
+        # the typo credit is capped at the estimate (it cannot exceed what was billed)
+        assert _charge_of(session, plot, "2024-04").day_usage_kwh == D("-132.21")
