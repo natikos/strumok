@@ -66,21 +66,23 @@ def _restate(
 
 
 class TestRestatement:
-    def test_bill_correction_posts_adjustments_and_never_touches_closed_rows(
+    def test_rate_correction_posts_adjustments_and_never_touches_closed_rows(
         self, client, session: Session
     ) -> None:
-        admin, _, a, b = _closed_period(client, session)  # bill 500 -> 125 / 375
+        admin, _, a, b = _closed_period(client, session)  # flat: 100 / 300
         closed_before = {
             c.household_id: c.total_uah for c in session.exec(select(HouseholdCharge))
         }
 
-        response = _restate(client, {"bill_total_uah": "600.00"})
+        response = _restate(
+            client, {"rate": {"day_rate_uah": "1.50", "night_rate_uah": "1"}}
+        )
 
         assert response.status_code == 200, response.text
         body = response.json()
         deltas = {line["household_id"]: D(line["delta_uah"]) for line in body["lines"]}
-        assert deltas == {a.id: D("25.00"), b.id: D("75.00")}
-        assert D(body["total_delta_uah"]) == D("100.00")
+        assert deltas == {a.id: D("50.00"), b.id: D("150.00")}
+        assert D(body["total_delta_uah"]) == D("200.00")
         assert body["is_zero_sum"] is False
         closed_after = {
             c.household_id: c.total_uah for c in session.exec(select(HouseholdCharge))
@@ -91,34 +93,33 @@ class TestRestatement:
         assert all(
             x.applies_to_period == PAST and x.reason == "fix" for x in adjustments
         )
-        assert all(x.reason_code == "billCorrection" for x in adjustments)
+        assert all(x.reason_code == "rateCorrection" for x in adjustments)
         assert all(x.posted_in_period == body["posted_in_period"] for x in adjustments)
         entry = session.exec(
             select(AuditLog).where(AuditLog.action == "restatementPosted")
         ).one()
         assert entry.entity_id == body["restatement_id"]
 
-    def test_a_pure_rate_correction_nets_to_zero(
+    def test_a_bill_correction_changes_nobodys_charge_so_posts_no_adjustments(
         self, client, session: Session
     ) -> None:
-        _, rate, a, b = _closed_period(client, session)
+        _closed_period(client, session)  # bill 500, charges 100 / 300
 
-        response = _restate(
-            client, {"rate": {"day_rate_uah": "1.50", "night_rate_uah": "1"}}
-        )
+        response = _restate(client, {"bill_total_uah": "600.00"})
 
-        body = response.json()
-        assert D(body["total_delta_uah"]) == D("0.00")
-        assert body["is_zero_sum"] is True
-        # Day-only usage and a fixed bill: each household's tariff rises but its
-        # loss share falls by the same amount, so nobody's total moves.
-        assert body["lines"] == []
+        assert response.status_code == 200, response.text
+        assert response.json()["lines"] == []
+        assert D(response.json()["total_delta_uah"]) == D("0.00")
+        assert session.exec(select(ChargeAdjustment)).all() == []
 
     def test_dry_run_writes_nothing(self, client, session: Session) -> None:
         _closed_period(client, session)
 
         response = _restate(
-            client, {"bill_total_uah": "600.00"}, reason=None, dry_run=True
+            client,
+            {"rate": {"day_rate_uah": "1.50", "night_rate_uah": "1"}},
+            reason=None,
+            dry_run=True,
         )
 
         assert response.status_code == 200
@@ -134,7 +135,11 @@ class TestRestatement:
         _closed_period(client, session)
 
         assert (
-            _restate(client, {"bill_total_uah": "600.00"}, reason=reason).status_code
+            _restate(
+                client,
+                {"rate": {"day_rate_uah": "1.50", "night_rate_uah": "1"}},
+                reason=reason,
+            ).status_code
             == 422
         )
         assert session.exec(select(ChargeAdjustment)).all() == []
@@ -143,14 +148,15 @@ class TestRestatement:
         self, client, session: Session
     ) -> None:
         _, _, a, b = _closed_period(client, session)
-        _restate(client, {"bill_total_uah": "600.00"})
+        rate = {"rate": {"day_rate_uah": "1.50", "night_rate_uah": "1"}}
+        _restate(client, rate)
 
-        again = _restate(client, {"bill_total_uah": "600.00"})  # already applied
+        again = _restate(client, rate)  # already applied
 
         assert again.json()["lines"] == []
         assert D(
             sum(x.amount_uah for x in session.exec(select(ChargeAdjustment)))
-        ) == D("100.00")
+        ) == D("200.00")
 
     def test_reading_correction_updates_the_reading_and_the_next_closed_period(
         self, client, session: Session
@@ -284,7 +290,7 @@ class TestAdjustmentsAreAppendOnly:
         self, client, session: Session, statement
     ) -> None:
         _closed_period(client, session)
-        _restate(client, {"bill_total_uah": "600.00"})
+        _restate(client, {"rate": {"day_rate_uah": "1.50", "night_rate_uah": "1"}})
 
         with pytest.raises(DBAPIError, match="append-only"):
             session.execute(text(statement))
@@ -295,7 +301,7 @@ class TestResidentSeesAdjustments:
         self, client, session: Session
     ) -> None:
         admin, _, a, b = _closed_period(client, session)
-        _restate(client, {"bill_total_uah": "600.00"})
+        _restate(client, {"rate": {"day_rate_uah": "1.50", "night_rate_uah": "1"}})
         owner = session.get(type(admin), a.user_id)
         authenticate(client, owner)
 
@@ -303,7 +309,7 @@ class TestResidentSeesAdjustments:
 
         assert [
             (r["amount_uah"], r["applies_to_period"], r["reason"]) for r in rows
-        ] == [("25.00", PAST, "fix")]
+        ] == [("50.00", PAST, "fix")]
 
 
 class TestRateCorrection:
@@ -333,7 +339,8 @@ class TestRateCorrection:
 
         assert preview.status_code == 200
         assert posted.status_code == 200, posted.text
-        assert D(posted.json()["total_delta_uah"]) == D("0.00")
+        # Flat tariff: usage 100 + 300 kWh, day rate 1 -> 2, so +400.
+        assert D(posted.json()["total_delta_uah"]) == D("400.00")
         assert session.get(ElectricityRate, rate.id).day_rate_uah == D("2")
         assert (
             session.exec(select(AuditLog).where(AuditLog.action == "rateUpdated"))

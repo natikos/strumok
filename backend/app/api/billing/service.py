@@ -638,7 +638,7 @@ def get_reconciliation(*, session: Session, period: str) -> PeriodReconciliation
         computed = {line.household_id: line for line in result.lines}
         total_tariff = result.total_tariff_uah
         loss = result.loss_uah
-        remainder_ids = result.remainder_household_ids
+        remainder_ids: list[int] = []
     else:
         # Backfilled history has no rate on record: the stored amounts are final.
         computed = {}

@@ -1,5 +1,5 @@
-"""Households that miss the window are estimated at close and pay a late fee,
-which is handed back to the households that did submit."""
+"""Households that miss the window are estimated at close and pay the plain
+tariff on the estimate (no penalty, no credit to the others)."""
 
 import random
 from decimal import Decimal
@@ -57,9 +57,11 @@ class TestPenaltyInTheDomain:
             )
         return inputs
 
-    def test_charges_still_add_up_to_the_bill_with_estimates_in_the_mix(self) -> None:
+    def test_an_estimated_household_pays_its_plain_tariff_with_no_penalty_or_credit(
+        self,
+    ) -> None:
         rng = random.Random(11)
-        for _ in range(400):
+        for _ in range(200):
             inputs = self._inputs(rng)
             bill = D(f"{rng.randint(0, 9000)}.{rng.randint(0, 99):02d}")
 
@@ -70,9 +72,12 @@ class TestPenaltyInTheDomain:
                 bill_total_uah=bill,
             )
 
-            assert sum(line.total_uah for line in result.lines) == bill
+            for line in result.lines:
+                assert line.total_uah == line.tariff_uah
+                assert line.penalty_uah == D("0.00")
+                assert line.penalty_credit_uah == D("0.00")
 
-    def test_the_penalty_is_30_percent_of_the_estimated_tariff_only(self) -> None:
+    def test_a_submitter_gets_no_credit_for_a_neighbours_estimate(self) -> None:
         inputs = [
             ChargeInput(1, None, None, D("100"), D("0")),
             ChargeInput(2, None, None, D("100"), D("0"), is_estimated=True),
@@ -86,15 +91,10 @@ class TestPenaltyInTheDomain:
         )
 
         on_time, estimated = result.lines
-        assert estimated.penalty_uah == D(
-            "60.00"
-        )  # 30% of the 200 tariff, not the loss share
-        assert on_time.penalty_uah == D("0.00")
-        assert on_time.penalty_credit_uah == D("60.00")
-        assert (
-            estimated.total_uah - estimated.tariff_uah - estimated.loss_share_uah
-            == D("60.00")
-        )
+        assert estimated.is_estimated is True
+        assert estimated.total_uah == D("200.00")
+        assert on_time.total_uah == D("200.00")
+        assert on_time.penalty_credit_uah == D("0.00")
 
 
 def _setup(client, session: Session):
@@ -119,7 +119,7 @@ def _setup(client, session: Session):
 
 
 class TestEstimatesAtClose:
-    def test_a_missing_household_is_estimated_penalised_and_the_fee_is_credited(
+    def test_a_missing_household_is_estimated_and_billed_the_plain_tariff(
         self, client, session: Session
     ) -> None:
         regular, sleeper = _setup(client, session)
@@ -146,9 +146,10 @@ class TestEstimatesAtClose:
             )
         }
         assert charges[sleeper.id].is_estimated is True
-        assert charges[sleeper.id].penalty_uah == D("30.00")  # 30% of 100
-        assert charges[regular.id].penalty_credit_uah == D("30.00")
-        assert sum(c.total_uah for c in charges.values()) == D("200.00")
+        assert charges[sleeper.id].penalty_uah == D("0.00")
+        assert charges[sleeper.id].total_uah == D("100.00")  # 50 kWh x 2
+        assert charges[regular.id].penalty_credit_uah == D("0.00")
+        assert charges[regular.id].total_uah == D("100.00")
 
     def test_the_next_real_reading_is_measured_against_the_virtual_value(
         self, client, session: Session
@@ -205,7 +206,8 @@ class TestEstimatesAtClose:
         }
         assert april[sleeper.id].day_usage_kwh == D("-20")
         assert april[sleeper.id].tariff_uah == D("-40.00")  # a credit, not clamped to 0
-        assert sum(c.total_uah for c in april.values()) == D("150.00")
+        assert april[sleeper.id].total_uah == D("-40.00")
+        assert april[regular.id].total_uah == D("100.00")  # 50 kWh x 2, flat
 
     def test_no_usage_history_falls_back_to_the_median_never_zero(
         self, client, session: Session

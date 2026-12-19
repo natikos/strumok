@@ -56,7 +56,6 @@ def current_billing_period(now: datetime | None = None) -> str:
 
 
 CENT = Decimal("0.01")
-LATE_PENALTY_RATE = Decimal("0.30")
 
 
 def derive_usage(
@@ -130,41 +129,8 @@ class Reconciliation:
     lines: list[ChargeLine]
     total_tariff_uah: Decimal
     # bill_total - Σ tariff; negative when the meters read high. None until the
-    # bill is known.
+    # bill is known. Information only: it is not billed to anyone.
     loss_uah: Decimal | None
-    # Households that received the extra kopeck(s) from largest-remainder
-    # rounding, lowest id first.
-    remainder_household_ids: list[int]
-
-
-def allocate_by_largest_remainder(
-    total: Decimal, weights: dict[int, Decimal]
-) -> tuple[dict[int, Decimal], list[int]]:
-    """Splits `total` (a whole number of kopecks, positive or negative) across
-    households pro-rata by `weights`, so the parts sum to `total` exactly.
-    Fractions go to the largest remainders, ties to the lowest household id.
-    With no weight at all the split is equal. Returns the shares and the ids
-    that received a remainder kopeck."""
-    kopecks = int((total / CENT).to_integral_value())
-    if not weights:
-        return {}, []
-    sign = -1 if kopecks < 0 else 1
-    magnitude = abs(kopecks)
-
-    effective = {h: max(w, Decimal("0")) for h, w in weights.items()}
-    if sum(effective.values()) == 0:
-        effective = {h: Decimal("1") for h in weights}
-    weight_sum = sum(effective.values())
-
-    exact = {h: Decimal(magnitude) * w / weight_sum for h, w in effective.items()}
-    floors = {h: int(v) for h, v in exact.items()}
-    leftover = magnitude - sum(floors.values())
-    by_remainder = sorted(exact, key=lambda h: (-(exact[h] - floors[h]), h))
-    recipients = sorted(by_remainder[:leftover])
-    for household_id in recipients:
-        floors[household_id] += 1
-
-    return {h: Decimal(sign * k) * CENT for h, k in floors.items()}, recipients
 
 
 def reconcile_period(
@@ -174,81 +140,37 @@ def reconcile_period(
     night_rate_uah: Decimal,
     bill_total_uah: Decimal | None = None,
 ) -> Reconciliation:
-    """Pure: no database, no clock. tariff = usage × rate; with the bill known,
-    the gap between the bill and Σ tariff (line losses, common lighting, meter
-    drift; possibly negative) is split pro-rata by usage so that
-    Σ (tariff + loss share) equals the bill exactly."""
+    """Pure: no database, no clock. Flat tariff: a household's charge is its
+    usage × rate, rounded once. An estimated household is priced the same way
+    on its synthetic usage (the estimate carries the markup), so there is no
+    loss share, penalty or penalty credit: those stay 0.00. The bill only
+    feeds `loss_uah` (bill - Σ tariff), shown to the administrator as the
+    unbilled difference."""
     ordered = sorted(inputs, key=lambda i: i.household_id)
-    tariffs = {
-        item.household_id: money(
+    zero = Decimal("0.00")
+    lines = []
+    for item in ordered:
+        tariff = money(
             item.day_usage_kwh * day_rate_uah + item.night_usage_kwh * night_rate_uah
         )
-        for item in ordered
-    }
-    total_tariff = sum(tariffs.values(), Decimal("0.00"))
-
-    shares: dict[int, Decimal] = {
-        item.household_id: Decimal("0.00") for item in ordered
-    }
-    recipients: list[int] = []
-    loss = None
-    if bill_total_uah is not None:
-        loss = money(bill_total_uah) - total_tariff
-        shares, recipients = allocate_by_largest_remainder(
-            loss,
-            {i.household_id: i.day_usage_kwh + i.night_usage_kwh for i in ordered},
+        lines.append(
+            ChargeLine(
+                household_id=item.household_id,
+                owner_user_id=item.owner_user_id,
+                reading_id=item.reading_id,
+                day_usage_kwh=item.day_usage_kwh,
+                night_usage_kwh=item.night_usage_kwh,
+                is_estimated=item.is_estimated,
+                tariff_uah=tariff,
+                loss_share_uah=zero,
+                penalty_uah=zero,
+                penalty_credit_uah=zero,
+                total_uah=tariff,
+            )
         )
-
-    # A household that didn't submit pays a late fee on its estimated tariff
-    # (not on its loss share). The fees are handed back pro-rata by usage to the
-    # households that did submit, so the charges still add up to the bill.
-    on_time = [i for i in ordered if not i.is_estimated]
-    penalties = {
-        item.household_id: (
-            money(tariffs[item.household_id] * LATE_PENALTY_RATE)
-            if item.is_estimated and tariffs[item.household_id] > 0 and on_time
-            else Decimal("0.00")
-        )
-        for item in ordered
-    }
-    total_penalty = sum(penalties.values(), Decimal("0.00"))
-    credits: dict[int, Decimal] = {
-        item.household_id: Decimal("0.00") for item in ordered
-    }
-    if total_penalty:
-        shared, _ = allocate_by_largest_remainder(
-            total_penalty,
-            {i.household_id: i.day_usage_kwh + i.night_usage_kwh for i in on_time},
-        )
-        credits.update(shared)
-
-    lines = [
-        ChargeLine(
-            household_id=item.household_id,
-            owner_user_id=item.owner_user_id,
-            reading_id=item.reading_id,
-            day_usage_kwh=item.day_usage_kwh,
-            night_usage_kwh=item.night_usage_kwh,
-            is_estimated=item.is_estimated,
-            tariff_uah=tariffs[item.household_id],
-            loss_share_uah=shares[item.household_id],
-            penalty_uah=penalties[item.household_id],
-            penalty_credit_uah=credits[item.household_id],
-            total_uah=(
-                tariffs[item.household_id]
-                + shares[item.household_id]
-                + penalties[item.household_id]
-                - credits[item.household_id]
-            ),
-        )
-        for item in ordered
-    ]
-    return Reconciliation(
-        lines=lines,
-        total_tariff_uah=total_tariff,
-        loss_uah=loss,
-        remainder_household_ids=recipients,
-    )
+    total_tariff = sum((line.tariff_uah for line in lines), zero)
+    loss = money(bill_total_uah) - total_tariff if bill_total_uah is not None else None
+    return Reconciliation(lines=lines, total_tariff_uah=total_tariff, loss_uah=loss)
 
 
 def compute_period_statement(

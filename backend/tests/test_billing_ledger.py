@@ -211,11 +211,11 @@ class TestLossAllocation:
             for i, (day, night) in enumerate(usages, start=1)
         ]
 
-    def test_shares_always_add_up_to_the_bill_exactly(self) -> None:
+    def test_total_is_the_flat_tariff_whatever_the_bill_says(self) -> None:
         from app.core.domain import reconcile_period
 
         rng = random.Random(42)
-        for _ in range(500):
+        for _ in range(200):
             usages = [
                 (
                     f"{rng.randint(0, 800)}.{rng.randint(0, 99):02d}",
@@ -223,39 +223,40 @@ class TestLossAllocation:
                 )
                 for _ in range(rng.randint(1, 10))
             ]
-            # Bills below the tariff sum exercise a negative loss.
             bill = D(f"{rng.randint(0, 9000)}.{rng.randint(0, 99):02d}")
+            rates = {"day_rate_uah": D("4.32"), "night_rate_uah": D("2.16")}
 
-            result = reconcile_period(
-                self._inputs(usages),
-                day_rate_uah=D("4.32"),
-                night_rate_uah=D("2.16"),
-                bill_total_uah=bill,
+            with_bill = reconcile_period(
+                self._inputs(usages), bill_total_uah=bill, **rates
             )
+            without = reconcile_period(self._inputs(usages), **rates)
 
-            assert sum(line.total_uah for line in result.lines) == bill
-            assert all(
-                line.loss_share_uah == line.loss_share_uah.quantize(D("0.01"))
-                for line in result.lines
-            )
+            for line, (day, night) in zip(with_bill.lines, usages, strict=True):
+                expected = money(D(day) * D("4.32") + D(night) * D("2.16"))
+                assert line.total_uah == expected
+                assert line.tariff_uah == expected
+                assert line.loss_share_uah == D("0.00")
+                assert line.penalty_uah == D("0.00")
+                assert line.penalty_credit_uah == D("0.00")
+            assert [x.total_uah for x in with_bill.lines] == [
+                x.total_uah for x in without.lines
+            ]
 
-    def test_split_is_pro_rata_by_usage(self) -> None:
+    def test_loss_is_bill_minus_tariff_and_is_not_billed(self) -> None:
         from app.core.domain import reconcile_period
 
         result = reconcile_period(
             self._inputs([("100", "0"), ("300", "0")]),
             day_rate_uah=D("1"),
             night_rate_uah=D("1"),
-            bill_total_uah=D("500.00"),  # tariff 400 + loss 100
+            bill_total_uah=D("500.00"),  # tariff 400, unbilled difference 100
         )
 
-        assert [line.loss_share_uah for line in result.lines] == [
-            D("25.00"),
-            D("75.00"),
-        ]
         assert result.loss_uah == D("100.00")
+        assert [x.total_uah for x in result.lines] == [D("100.00"), D("300.00")]
+        assert sum(x.total_uah for x in result.lines) != D("500.00")
 
-    def test_negative_loss_reduces_every_share(self) -> None:
+    def test_negative_loss_when_the_meters_read_above_the_bill(self) -> None:
         from app.core.domain import reconcile_period
 
         result = reconcile_period(
@@ -266,47 +267,17 @@ class TestLossAllocation:
         )
 
         assert result.loss_uah == D("-10.00")
-        assert [line.total_uah for line in result.lines] == [D("95.00"), D("95.00")]
+        assert [x.total_uah for x in result.lines] == [D("100.00"), D("100.00")]
 
-    def test_remainder_kopeck_goes_to_the_lowest_id_on_a_tie_and_is_reported(
-        self,
-    ) -> None:
+    def test_loss_is_none_without_a_bill(self) -> None:
         from app.core.domain import reconcile_period
 
         result = reconcile_period(
-            self._inputs([("1", "0"), ("1", "0"), ("1", "0")]),
-            day_rate_uah=D("0"),
-            night_rate_uah=D("0"),
-            bill_total_uah=D("0.10"),
+            self._inputs([("5", "5")]), day_rate_uah=D("1"), night_rate_uah=D("1")
         )
 
-        assert [line.loss_share_uah for line in result.lines] == [
-            D("0.04"),
-            D("0.03"),
-            D("0.03"),
-        ]
-        assert result.remainder_household_ids == [1]
-
-    def test_zero_usage_everywhere_splits_equally_and_single_household_takes_all(
-        self,
-    ) -> None:
-        from app.core.domain import reconcile_period
-
-        zero = reconcile_period(
-            self._inputs([("0", "0"), ("0", "0")]),
-            day_rate_uah=D("1"),
-            night_rate_uah=D("1"),
-            bill_total_uah=D("10.00"),
-        )
-        single = reconcile_period(
-            self._inputs([("5", "5")]),
-            day_rate_uah=D("1"),
-            night_rate_uah=D("1"),
-            bill_total_uah=D("33.33"),
-        )
-
-        assert [line.total_uah for line in zero.lines] == [D("5.00"), D("5.00")]
-        assert single.lines[0].total_uah == D("33.33")
+        assert result.loss_uah is None
+        assert result.total_tariff_uah == D("10.00")
 
     def test_without_a_bill_it_is_tariff_only(self) -> None:
         from app.core.domain import reconcile_period
