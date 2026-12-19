@@ -153,3 +153,29 @@ def test_longer_surname_with_same_stem_is_suggested_when_only_one_is_a_plot():
     """Known limit of stem matching: Ковальчук's payment suggests Коваль. The
     admin confirms every name suggestion, so this is only a hint."""
     assert [s.household_id for s in match("Свiтло Ковальчук", [_h(1, "Коваль")])] == [1]
+
+
+def test_leading_id_tolerates_a_typo_in_the_surname():
+    found = match("2 Петрнко", HOUSEHOLDS)
+    assert [(s.household_id, s.source) for s in found] == [(2, "reference")]
+
+
+def test_typo_without_id_is_only_a_name_suggestion():
+    found = match("Оплата Іваненго", HOUSEHOLDS)
+    assert [(s.household_id, s.source) for s in found] == [(1, "name")]
+    found = match("Оплата Петрнко", HOUSEHOLDS)
+    assert [(s.household_id, s.source) for s in found] == [(2, "name")]
+
+
+def test_exact_surname_beats_a_close_one():
+    plots = [_h(1, "Кравченко"), _h(2, "Кравчинко")]
+    assert [s.household_id for s in match("Кравченко", plots)] == [1]
+
+
+def test_short_surnames_get_no_typo_tolerance():
+    assert match("Дбу", [_h(1, "Дуб")]) == []
+
+
+def test_typo_matching_two_plots_suggests_nothing():
+    plots = [_h(1, "Коваленко А."), _h(2, "Коваленко В.")]
+    assert match("Коваленго", plots) == []
