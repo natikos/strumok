@@ -3,10 +3,7 @@ from decimal import Decimal
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, asc, desc, select
 
-from app.api.billing.service import (
-    get_meter_segment,
-    lock_period_for_submission,
-)
+from app.api.billing.service import lock_period_for_submission
 from app.api.electricity_rates.service import get_effective_rate
 from app.api.meter_readings.schemas import MeterReadingOut
 from app.core.domain import current_billing_period
@@ -129,10 +126,9 @@ def _review_reason(
 ) -> str | None:
     """Looks at the last four real readings: the newest is the comparison
     point, the rest give up to three past usages. A first reading against
-    a 0/0 baseline is flagged as `zeroBaseline`. A recorded meter
-    replacement explains a lower or jumping value, so nothing is flagged."""
-    if get_meter_segment(session=session, household_id=household_id, period=period):
-        return None
+    a 0/0 baseline is flagged as `zeroBaseline`. After a recorded meter
+    replacement the comparison point is the new meter's start, and there are no
+    past usages to call a spike against."""
     history = list(
         session.exec(
             select(MeterReading)
@@ -146,6 +142,21 @@ def _review_reason(
     if not history:
         return None
     first = history[0]
+    replaced = session.exec(
+        select(MeterSegment)
+        .where(MeterSegment.household_id == household_id)
+        .where(MeterSegment.period > first.period)
+        .where(MeterSegment.period <= period)
+        .order_by(desc(MeterSegment.period))
+    ).first()
+    if replaced is not None:
+        return detect_review_reason(
+            previous=(replaced.new_start_day, replaced.new_start_night),
+            recent_usages_kwh=[],
+            day_meter_value=day_meter_value,
+            night_meter_value=night_meter_value,
+        )
+
     if (
         len(history) == 1
         and first.source == "baseline"
@@ -160,8 +171,11 @@ def _review_reason(
     usages = []
     for newer, older in zip(history, history[1:]):
         usages.append(
-            derive_usage(older.day_meter_value, newer.day_meter_value)
-            + derive_usage(older.night_meter_value, newer.night_meter_value)
+            max(
+                derive_usage(older.day_meter_value, newer.day_meter_value)
+                + derive_usage(older.night_meter_value, newer.night_meter_value),
+                Decimal("0"),
+            )
         )
     return detect_review_reason(
         previous=(history[0].day_meter_value, history[0].night_meter_value),

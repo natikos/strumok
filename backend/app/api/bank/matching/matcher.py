@@ -1,7 +1,7 @@
-"""Find the households a bank credit pays from the references in its purpose:
-a leading "<id> <surname>" (what the Pay sheet writes) or an `STR-<id>`. A credit with no reference gets a temporary fallback: a household whose
-surname appears in the purpose, else in the payer name. Tax IDs and IBANs are never
-read."""
+"""Find the plots a bank credit pays, from its purpose alone: the meter number,
+checked against that plot's surname, or an `STR-<id>`. A surname without a number is
+only a hint for the administrator. The payer's name, tax IDs and IBANs are never read:
+one person often pays for several plots."""
 
 import re
 from difflib import SequenceMatcher
@@ -16,8 +16,16 @@ REFERENCE_PREFIX = "STR"
 
 _REFERENCE_RE = re.compile(rf"\b{REFERENCE_PREFIX}[\s-]?(\d{{1,9}})\b", re.IGNORECASE)
 
-# "11 Костельна", "№11 Костельна": the plot's id first, then its holder's surname.
-_LEADING_ID_RE = re.compile(r"^\s*№?\s*(\d{1,9})\b")
+# "11 Костельна": a purpose may start with the bare number. "11.05.2026" is a date.
+_LEADING_NUMBER_RE = re.compile(r"^\s*(\d{1,9})(?!\d|[.,/]\d)")
+# "#11", "№ 11", "лічильник 11", "ліч. №11", "ділянка 11" (after `_FOLD`).
+_MARKED_NUMBER_RE = re.compile(
+    r"(?:[№#]|\b(?:ліч|діл)[а-яєіґ]*)[\s.:№#]*(\d{1,9})(?!\d|[.,/]\d)", re.IGNORECASE
+)
+# "по 11 лічильнику", but not the year in "2026 лічильник 11".
+_NUMBER_BEFORE_RE = re.compile(
+    r"(?<![\d.,/])(\d{1,9})\s+(?:ліч|діл)(?![а-яєіґ]*[\s.:№#]*\d)", re.IGNORECASE
+)
 
 Source = Literal["reference", "name"]
 
@@ -150,28 +158,41 @@ def _by_name(text: str, households: list[Household]) -> list[int]:
     return alias if len(alias) == 1 else []
 
 
-def _leading_id(purpose: str, active: dict[int, Household]) -> int | None:
-    """The leading number, if it is an active plot whose surname (or an alias)
-    follows in the purpose. A number alone is too weak: amounts and dates also
-    start purposes."""
-    found = _LEADING_ID_RE.match(purpose)
-    if not found:
-        return None
-    household = active.get(int(found.group(1)))
+def _has_surname_of(household: Household | None, words: list[str]) -> bool:
     plot = _plot_name(household.name) if household else None
-    if household is None or plot is None:
-        return None
-    rest = _words(purpose[found.end() :])
+    if plot is None:
+        return False
     names = (plot.surname, *plot.aliases)
-    for same in (_is_form_of, _is_typo_of):
-        if any(same(w, n) for n in names for w in rest):
-            return household.id
-    return None
+    return any(
+        same(w, n) for same in (_is_form_of, _is_typo_of) for n in names for w in words
+    )
 
 
-def match(
-    purpose: str, households: Iterable[Household], payer_name: str = ""
-) -> list[Suggestion]:
+def _by_number(purpose: str, active: dict[int, Household]) -> list[int] | None:
+    """The plots whose meter number and surname are both in the purpose. None
+    means it names no meter. An empty list means it does, but a number is
+    unknown or its surname is missing: the two contradict, so nothing is
+    suggested. A bare leading number counts only with its surname, because
+    amounts also start purposes."""
+    text = purpose.translate(_FOLD)
+    words = _words(purpose)
+    marked = [
+        (m.start(1), int(m.group(1)))
+        for pattern in (_MARKED_NUMBER_RE, _NUMBER_BEFORE_RE)
+        for m in pattern.finditer(text)
+    ]
+    leading = _LEADING_NUMBER_RE.match(text)
+    if leading and _has_surname_of(active.get(int(leading.group(1))), words):
+        marked.append((leading.start(1), int(leading.group(1))))
+    if not marked:
+        return None
+    numbers = list(dict.fromkeys(number for _, number in sorted(marked)))
+    if all(_has_surname_of(active.get(number), words) for number in numbers):
+        return numbers
+    return []
+
+
+def match(purpose: str, households: Iterable[Household]) -> list[Suggestion]:
     active = {h.id: h for h in households if h.is_active}
 
     referenced: list[int] = []
@@ -179,19 +200,14 @@ def match(
         household_id = int(found.group(1))
         if household_id in active and household_id not in referenced:
             referenced.append(household_id)
-    if not referenced and (leading := _leading_id(purpose, active)) is not None:
-        referenced.append(leading)
     if referenced:
         return [Suggestion(h, "reference") for h in referenced]
 
-    # Temporary: the purpose names the plot holder, who is often not the payer,
-    # so it outranks the payer. An ambiguous tier suggests nothing.
-    candidates = list(active.values())
-    for text in (purpose, payer_name):
-        by_name = _by_name(text, candidates)
-        if by_name:
-            return [Suggestion(by_name[0], "name")]
-    return []
+    numbered = _by_number(purpose, active)
+    if numbered is not None:
+        return [Suggestion(h, "reference") for h in numbered]
+
+    return [Suggestion(h, "name") for h in _by_name(purpose, list(active.values()))]
 
 
 def suggest_households(
@@ -199,4 +215,4 @@ def suggest_households(
 ) -> list[list[Suggestion]]:
     """One suggestion list per transaction, in order."""
     households = session.exec(select(Household).where(col(Household.is_active))).all()
-    return [match(t.purpose, households, t.payer_name) for t in transactions]
+    return [match(t.purpose, households) for t in transactions]

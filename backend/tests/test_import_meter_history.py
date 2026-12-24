@@ -165,6 +165,71 @@ class TestParseCsv:
         )
 
 
+class TestEstimatedRows:
+    # id, name, C-F (readings, usage), G billed, H billed or average, I, J, K, L,
+    # M/N estimated usage, O, P/Q virtual reading.
+    ESTIMATED = "1,Plot A,1200,580,0,0,0,733.205,,,,,130,52,,1330,632\n"
+
+    def test_an_estimated_month_takes_the_virtual_reading_and_its_charge(
+        self, tmp_path
+    ) -> None:
+        """The next month is measured from P/Q, so importing C/D would bill the
+        estimated usage a second time."""
+        csv_path = tmp_path / "Лютий26.csv"
+        csv_path.write_text(self.ESTIMATED, encoding="utf-8")
+
+        [row] = parse_csv(str(csv_path))
+
+        assert row.is_estimated
+        assert (row.day_meter, row.night_meter) == (Decimal("1330"), Decimal("632"))
+        assert (row.day_usage, row.night_usage) == (Decimal("130"), Decimal("52"))
+        assert row.amount_charged == Decimal("733.21")
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            pytest.param(
+                "1,Plot A,1300,620,100,40,564,564,,,,,0,0,,1300,620\n", id="reported"
+            ),
+            pytest.param("1,Plot A,1200,580,0,0,0,0,,,,,0,0,,1200,580\n", id="zero"),
+            pytest.param("1,Plot A,1200,,0,0,0,0,,,,,0,0,,1200,0\n", id="blank night"),
+            pytest.param("1,Plot A,1200,580,0,0,0\n", id="short row"),
+        ],
+    )
+    def test_any_other_month_keeps_the_real_reading(self, tmp_path, line) -> None:
+        csv_path = tmp_path / "Лютий26.csv"
+        csv_path.write_text(line, encoding="utf-8")
+
+        [row] = parse_csv(str(csv_path))
+
+        assert not row.is_estimated
+        assert row.day_meter == Decimal(line.split(",")[2])
+
+    def test_it_is_stored_as_an_estimate(self, real_session: Session, tmp_path) -> None:
+        household = make_household(real_session, name="Plot A")
+        real_session.commit()
+        csv_path = tmp_path / "Грудень24.csv"
+        csv_path.write_text(self.ESTIMATED, encoding="utf-8")
+        [row] = parse_csv(str(csv_path))
+
+        try:
+            insert_meter_history([(row, household.id)], "2024-12")
+
+            reading = real_session.exec(select(MeterReading)).one()
+            charge = real_session.exec(select(HouseholdCharge)).one()
+            assert reading.source == "estimate"
+            assert reading.day_meter_value == Decimal("1330")
+            assert charge.is_estimated
+            assert charge.total_uah == Decimal("733.21")
+        finally:
+            _cleanup(
+                real_session,
+                household_ids=[household.id],
+                rate_ids=[],
+                periods=["2024-12"],
+            )
+
+
 class TestGetPeriod:
     def test_derives_period_from_filename_across_year_boundary(self, tmp_path) -> None:
         assert get_period(str(tmp_path / "Грудень24.csv")) == "2024-12"

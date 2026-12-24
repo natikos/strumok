@@ -18,6 +18,9 @@ skipped. There is deliberately no name matching: two households sharing a
 surname must never be silently merged.
 
 Numeric cells parse as `Decimal` (comma separator accepted); a blank cell is 0.
+A month nobody reported is recognised by a zero billed amount next to a
+non-zero average one: it is imported as an estimate, with the sheet's virtual
+reading, average usage and average amount.
 If any non-blank cell is malformed the script aborts before writing anything
 and lists every bad row and column.
 """
@@ -87,6 +90,16 @@ NUMERIC_COLUMNS = (
     "night_usage",
     "amount_charged",
 )
+# Where a month nobody reported keeps its figures, counted from the name cell:
+# the amount (H), the average usage (M, N) and the virtual reading (P, Q) the
+# next month is measured from.
+ESTIMATE_AMOUNT_CELL = 6
+ESTIMATE_CELLS = {
+    "day_usage": 11,
+    "night_usage": 12,
+    "day_meter": 14,
+    "night_meter": 15,
+}
 
 
 @dataclass
@@ -99,6 +112,7 @@ class ParsedRow:
     day_usage: Decimal
     night_usage: Decimal
     amount_charged: Decimal
+    is_estimated: bool = False
 
 
 def parse_decimal(raw: str, *, row_num: int, column: str) -> Decimal:
@@ -143,13 +157,24 @@ def parse_csv(file_path: str) -> list[ParsedRow]:
                 continue
 
             values: dict[str, Decimal] = {}
-            for idx, column in enumerate(NUMERIC_COLUMNS, start=1):
+
+            def read(column: str, idx: int) -> None:
                 try:
                     values[column] = parse_decimal(
                         cell(idx), row_num=row_num, column=column
                     )
                 except ImportValidationError as exc:
                     errors.append(exc)
+
+            for idx, column in enumerate(NUMERIC_COLUMNS, start=1):
+                read(column, idx)
+            is_estimated = False
+            if values.get("amount_charged") == 0:
+                read("amount_charged", ESTIMATE_AMOUNT_CELL)
+                is_estimated = values["amount_charged"] != 0
+                if is_estimated:
+                    for column, idx in ESTIMATE_CELLS.items():
+                        read(column, idx)
 
             if not errors:
                 values["amount_charged"] = values["amount_charged"].quantize(
@@ -160,6 +185,7 @@ def parse_csv(file_path: str) -> list[ParsedRow]:
                         row_num=row_num,
                         csv_id=row[0].strip() if has_id else "",
                         household_name=name,
+                        is_estimated=is_estimated,
                         **values,
                     )
                 )
@@ -268,6 +294,7 @@ def insert_meter_history(
             "day_meter_value": row.day_meter,
             "night_meter_value": row.night_meter,
             "submitted_at": submitted_at,
+            "source": "estimate" if row.is_estimated else "resident",
         }
         for row, household_id in matched
     ]
@@ -334,6 +361,7 @@ def insert_meter_history(
                         reading_id=reading_ids[household_id],
                         day_usage_kwh=row.day_usage,
                         night_usage_kwh=row.night_usage,
+                        is_estimated=row.is_estimated,
                         tariff_uah=row.amount_charged,
                         total_uah=row.amount_charged,
                     )

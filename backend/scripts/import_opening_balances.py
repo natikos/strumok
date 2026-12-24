@@ -26,6 +26,7 @@ from app.api.billing.payments import (
     OpeningBalanceAlreadySetError,
     set_opening_balance,
 )
+from app.core.domain import money
 from app.db.engine import engine
 from sqlmodel import Session
 
@@ -59,7 +60,7 @@ def parse_balances(csv_path: str, mapping: dict[str, int]) -> dict[int, Decimal]
             if household_id in balances:
                 problems.append(f"row {row_num}: household {household_id} listed twice")
                 continue
-            balances[household_id] = (-sheet_balance).quantize(Decimal("0.01"))
+            balances[household_id] = money(-sheet_balance)
     if problems:
         raise ValueError("\n".join(problems))
     return balances

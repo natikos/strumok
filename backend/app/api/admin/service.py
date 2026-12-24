@@ -856,7 +856,11 @@ def record_meter_change(
         .where(MeterReading.period == period)
     ).first()
     if reading is not None:
-        if reading.review_reason == "decrease":
+        if (
+            reading.review_reason == "decrease"
+            and reading.day_meter_value >= new_start_day
+            and reading.night_meter_value >= new_start_night
+        ):
             reading.needs_review = False
             reading.review_reason = None
         session.add(reading)

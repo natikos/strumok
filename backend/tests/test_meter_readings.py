@@ -318,11 +318,11 @@ class TestSubmitMeterReading:
             Decimal("300.00"),
         )
 
-    def test_a_reading_lower_than_the_prior_one_clamps_usage_to_zero(
+    def test_a_reading_lower_than_the_prior_one_gives_negative_usage(
         self, session: Session
     ) -> None:
-        # Meter replacement, typo, or rollover: usage is clamped to zero,
-        # matching both recalculation scripts (GREATEST/max(..., 0)).
+        # The next reading is measured from this one, so the drop is credited;
+        # the reading is flagged for the administrator before it is billed.
         current_period = current_billing_period()
         user = make_user(session)
         household = make_household(session, user_id=user.id)
@@ -344,8 +344,8 @@ class TestSubmitMeterReading:
         )
 
         assert derive_reading_usage(session=session, reading=reading) == (
-            Decimal("0"),
-            Decimal("0"),
+            Decimal("-4900.00"),
+            Decimal("-2950.00"),
         )
 
     def test_submitting_with_no_electricity_rate_configured_raises(
