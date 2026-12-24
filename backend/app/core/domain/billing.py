@@ -102,6 +102,28 @@ def derive_usage_across_replacement(
     ) + max(value - new_start, Decimal("0"))
 
 
+def virtual_value_after_replacement(
+    previous_value: Decimal,
+    usage: Decimal,
+    *,
+    old_final: Decimal,
+    new_start: Decimal,
+    previous_is_estimate: bool = False,
+    last_real_value: Decimal | None = None,
+) -> Decimal:
+    """The estimated reading of a period in which the meter was replaced, on the
+    new meter's scale: `usage` minus what the old meter recorded, counted from
+    the new meter's start. The next real reading is taken on the new meter, so a
+    value on the old one's scale would never be trued up."""
+    on_old_meter = derive_usage(
+        previous_value,
+        old_final,
+        previous_is_estimate=previous_is_estimate,
+        last_real_value=last_real_value,
+    )
+    return new_start + max(usage - on_old_meter, Decimal("0"))
+
+
 # A household that did not submit is billed on an estimate: its average real
 # monthly usage over the last ESTIMATE_WINDOW_MONTHS, marked up 30%. The markup
 # is returned as a true-up when the next real reading is measured against the

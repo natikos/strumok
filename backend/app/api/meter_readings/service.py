@@ -157,6 +157,16 @@ def _review_reason(
         # its whole lifetime, so the administrator checks it before close.
         return "zeroBaseline"
 
+    if session.exec(
+        select(MeterSegment.id)
+        .where(MeterSegment.household_id == household_id)
+        .where(MeterSegment.period > first.period)
+        .where(MeterSegment.period < period)
+    ).first():
+        # The meter was replaced in a month that was then estimated, so the
+        # last real reading is on the old meter's scale.
+        return None
+
     usages = []
     for newer, older in zip(history, history[1:]):
         usages.append(

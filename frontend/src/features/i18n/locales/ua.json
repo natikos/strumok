@@ -131,6 +131,7 @@
       "closedOnly": "Закрито {date}",
       "blockers": {
         "periodNotEnded": "Вікно подання показників за {period} ще відкрите",
+        "earlierPeriodOpen": "Спершу закрийте попередні періоди",
         "noRateConfigured": "Немає тарифу на {period}",
         "billNotEntered": "Рахунок за {period} не внесено",
         "noReadings": "Немає показників за {period}"
@@ -598,6 +599,7 @@
     "periodClosed": "Адміністратор закрив цей період, тому показники подати не можна",
     "periodAlreadyClosed": "Цей період уже закрито",
     "periodNotEnded": "Вікно подання за цей період ще відкрите",
+    "earlierPeriodOpen": "Спершу закрийте попередні періоди",
     "billNotEntered": "Внесіть рахунок від постачальника перед закриттям періоду",
     "periodHasNoReadings": "Жодна ділянка не подала показники за цей період",
     "rateUsedByClosedPeriod": "За цим тарифом уже закрито період, тому змінити його напряму не можна",

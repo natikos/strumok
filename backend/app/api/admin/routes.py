@@ -111,6 +111,7 @@ from app.api.billing.restatement import (
 from app.api.billing.service import (
     derive_reading_usage,
     BillNotEnteredError,
+    EarlierPeriodOpenError,
     PeriodHasUnreviewedReadingsError,
     PeriodHasNoReadingsError,
     enter_bill,
@@ -592,6 +593,7 @@ CLOSE_PERIOD_RESPONSES: dict[int | str, dict[str, Any]] = {
                 "examples": {
                     "periodAlreadyClosed": {"value": {"detail": "periodAlreadyClosed"}},
                     "periodNotEnded": {"value": {"detail": "periodNotEnded"}},
+                    "earlierPeriodOpen": {"value": {"detail": "earlierPeriodOpen"}},
                     "noRateConfigured": {"value": {"detail": "noRateConfigured"}},
                     "billNotEntered": {"value": {"detail": "billNotEntered"}},
                     "periodHasNoReadings": {"value": {"detail": "periodHasNoReadings"}},
@@ -640,6 +642,10 @@ def close_admin_period(
     except PeriodNotEndedError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="periodNotEnded"
+        ) from exc
+    except EarlierPeriodOpenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="earlierPeriodOpen"
         ) from exc
     except NoRateConfiguredError as exc:
         raise HTTPException(

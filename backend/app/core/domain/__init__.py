@@ -18,6 +18,7 @@ from .billing import (
     period_window_closed,
     previous_period,
     reconcile_period,
+    virtual_value_after_replacement,
 )
 
 __all__ = [
@@ -40,4 +41,5 @@ __all__ = [
     "next_period",
     "period_window_closed",
     "previous_period",
+    "virtual_value_after_replacement",
 ]

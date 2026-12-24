@@ -68,6 +68,9 @@ does not enforce the window.
   and billed to nobody; the `loss_share`, `penalty` and `penalty_credit` columns
   of new charges are always 0.00 (older rows keep their values).
 - `POST /admin/periods/{period}/close` closes the period.
+- Periods close **in order**: while a month after the last closed one is still open,
+  a later one is refused (`earlierPeriodOpen`), because usage is measured from the
+  previous reading and the skipped month would be billed twice.
 
 ## Estimates
 
@@ -92,6 +95,9 @@ is a virtual cumulative value: the previous reading plus the estimated usage.
   50 UAH (`ESTIMATE_MIN_CHARGE_UAH`), or when there is no real month to average.
   A plot that hardly consumes therefore pays nothing, and a new plot with no
   history is not billed. The co-op median fallback is gone.
+- If the meter was **replaced** in the estimated month, the virtual value is on the new
+  meter's scale (new start + what the estimate leaves after the old meter's final
+  value), and the credit floor for the next reading is the new meter's start.
 - Households with no reading at all are skipped; their ids go into the
   `periodClosed` audit entry (`households_without_history`).
 - The close response lists `unowned_estimated` households (estimated, no owner,
@@ -302,4 +308,7 @@ localStorage.
 
 The spreadsheet import (`backend/scripts/import_meter_history.py`) writes the
 reading plus a closed period and a charge with the sheet's exact amount, never
-recomputed from rates, and refuses the current period.
+recomputed from rates, and refuses future periods. A month nobody reported (zero billed
+amount, non-zero average) becomes an `estimate`: the sheet's virtual reading (P/Q),
+average usage (M/N) and average amount (H), so the next month is measured from it and it
+never counts as a real month.

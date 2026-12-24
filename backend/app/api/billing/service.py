@@ -22,6 +22,7 @@ from app.core.domain import (
     money,
     period_window_closed,
     previous_period,
+    virtual_value_after_replacement,
 )
 from app.core.time import utc_now
 from app.db.models import (
@@ -42,6 +43,11 @@ class PeriodAlreadyClosedError(Exception):
 
 class PeriodNotEndedError(Exception):
     pass
+
+
+class EarlierPeriodOpenError(Exception):
+    """Usage is measured from the previous reading, so a month closed before an
+    earlier one would be billed for both, and the earlier one again later."""
 
 
 class BillNotEnteredError(Exception):
@@ -178,7 +184,9 @@ def last_real_values(
     *, session: Session, household_id: int, before_period: str
 ) -> tuple[Decimal, Decimal] | None:
     """Meter values of the household's latest non-estimate reading before
-    `before_period`: the floor a true-up is measured from."""
+    `before_period`: the floor a true-up is measured from. If the meter was
+    replaced after that reading, the floor is the new meter's start: the old
+    one's value is on another scale."""
     real = session.exec(
         select(MeterReading)
         .where(MeterReading.household_id == household_id)
@@ -186,7 +194,18 @@ def last_real_values(
         .where(MeterReading.source != "estimate")
         .order_by(desc(MeterReading.period))
     ).first()
-    return (real.day_meter_value, real.night_meter_value) if real else None
+    if real is None:
+        return None
+    replaced = session.exec(
+        select(MeterSegment)
+        .where(MeterSegment.household_id == household_id)
+        .where(MeterSegment.period > real.period)
+        .where(MeterSegment.period < before_period)
+        .order_by(desc(MeterSegment.period))
+    ).first()
+    if replaced is not None:
+        return (replaced.new_start_day, replaced.new_start_night)
+    return (real.day_meter_value, real.night_meter_value)
 
 
 def provisional_line(*, session: Session, household_id: int) -> StatementLineOut | None:
@@ -346,7 +365,8 @@ def create_estimates(
     when it is trued up. The estimate is zero (a reading equal to the previous
     one, billed 0.00) when the month before was itself estimated, when it is
     worth less than ESTIMATE_MIN_CHARGE_UAH, or when there is no real month to
-    average. Households with no reading at all have nothing to anchor to and
+    average. If the meter was replaced during `period`, the virtual value is on
+    the new meter's scale. Households with no reading at all have nothing to anchor to and
     are skipped."""
     have_reading = set(
         session.exec(
@@ -388,17 +408,56 @@ def create_estimates(
             ):
                 day = night = Decimal("0.00")
 
+        day_value = base.day_meter_value + day
+        night_value = base.night_meter_value + night
+        segment = get_meter_segment(
+            session=session, household_id=household.id, period=period
+        )
+        if segment is not None:
+            real = last_real_values(
+                session=session, household_id=household.id, before_period=period
+            )
+            real_day, real_night = real if real else (None, None)
+            day_value = virtual_value_after_replacement(
+                base.day_meter_value,
+                day,
+                old_final=segment.old_final_day,
+                new_start=segment.new_start_day,
+                previous_is_estimate=base.source == "estimate",
+                last_real_value=real_day,
+            )
+            night_value = virtual_value_after_replacement(
+                base.night_meter_value,
+                night,
+                old_final=segment.old_final_night,
+                new_start=segment.new_start_night,
+                previous_is_estimate=base.source == "estimate",
+                last_real_value=real_night,
+            )
+
         reading = MeterReading(
             household_id=household.id,
             period=period,
-            day_meter_value=base.day_meter_value + day,
-            night_meter_value=base.night_meter_value + night,
+            day_meter_value=day_value,
+            night_meter_value=night_value,
             source="estimate",
         )
         session.add(reading)
         created.append(reading)
     session.flush()
     return created
+
+
+def has_earlier_open_period(*, session: Session, period: str) -> bool:
+    """Whether a month between the last closed one and `period` still has to be
+    billed, even if nobody reported it. With nothing closed before `period` the
+    ledger starts there: older readings are history, not unbilled months."""
+    last_closed = session.exec(
+        select(func.max(BillingPeriod.period))
+        .where(BillingPeriod.status == "closed")
+        .where(BillingPeriod.period < period)
+    ).one()
+    return last_closed is not None and last_closed < previous_period(period)
 
 
 def _unreviewed_count(*, session: Session, period: str) -> int:
@@ -500,6 +559,8 @@ def close_period(
         raise PeriodAlreadyClosedError
     if not period_window_closed(period, now):
         raise PeriodNotEndedError
+    if has_earlier_open_period(session=session, period=period):
+        raise EarlierPeriodOpenError
 
     rate = get_effective_rate(session=session, period=period)
 
@@ -625,6 +686,8 @@ def list_period_overviews(
         if status == "open":
             if not period_window_closed(period, now):
                 blockers.append("periodNotEnded")
+            if has_earlier_open_period(session=session, period=period):
+                blockers.append("earlierPeriodOpen")
             if readings == 0:
                 blockers.append("noReadings")
             if row is None or row.bill_total_uah is None:
