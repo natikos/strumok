@@ -201,6 +201,14 @@ class TestParseBalances:
 
         assert result == {10: D("120.50"), 20: D("-35.00")}
 
+    def test_half_a_kopiyka_rounds_up_like_every_other_amount(self, tmp_path) -> None:
+        csv_file = tmp_path / "b.csv"
+        csv_file.write_text("csv_id,balance\n1,-100.125\n2,100.125\n", encoding="utf-8")
+
+        result = parse_balances(str(csv_file), {"1": 10, "2": 20})
+
+        assert result == {10: D("100.13"), 20: D("-100.13")}
+
     def test_reports_every_bad_row_without_partial_result(self, tmp_path) -> None:
         csv_file = tmp_path / "b.csv"
         csv_file.write_text("csv_id,balance\n1,abc\n9,5\n", encoding="utf-8")
