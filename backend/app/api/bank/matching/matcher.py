@@ -1,5 +1,5 @@
-"""Find the households a bank credit pays from the `STR-<id>` references in its
-purpose. A credit with no reference gets a temporary fallback: a household whose
+"""Find the households a bank credit pays from the references in its purpose:
+a leading "<id> <surname>" (what the Pay sheet writes) or an `STR-<id>`. A credit with no reference gets a temporary fallback: a household whose
 surname appears in the purpose, else in the payer name. Tax IDs and IBANs are never
 read."""
 
@@ -15,6 +15,9 @@ REFERENCE_PREFIX = "STR"
 
 _REFERENCE_RE = re.compile(rf"\b{REFERENCE_PREFIX}[\s-]?(\d{{1,9}})\b", re.IGNORECASE)
 
+# "11 Костельна", "№11 Костельна": the plot's id first, then its holder's surname.
+_LEADING_ID_RE = re.compile(r"^\s*№?\s*(\d{1,9})\b")
+
 Source = Literal["reference", "name"]
 
 
@@ -25,8 +28,7 @@ class Suggestion:
 
 
 def household_reference(household_id: int) -> str:
-    """The token residents put in the payment purpose (the frontend builds the
-    same string for the Pay sheet)."""
+    """The legacy `STR-<id>` token, still read from older payment purposes."""
     return f"{REFERENCE_PREFIX}-{household_id}"
 
 
@@ -134,6 +136,24 @@ def _by_name(text: str, households: list[Household]) -> list[int]:
     return alias if len(alias) == 1 else []
 
 
+def _leading_id(purpose: str, active: dict[int, Household]) -> int | None:
+    """The leading number, if it is an active plot whose surname (or an alias)
+    follows in the purpose. A number alone is too weak: amounts and dates also
+    start purposes."""
+    found = _LEADING_ID_RE.match(purpose)
+    if not found:
+        return None
+    household = active.get(int(found.group(1)))
+    plot = _plot_name(household.name) if household else None
+    if household is None or plot is None:
+        return None
+    rest = _words(purpose[found.end() :])
+    names = (plot.surname, *plot.aliases)
+    if any(_is_form_of(w, n) for n in names for w in rest):
+        return household.id
+    return None
+
+
 def match(
     purpose: str, households: Iterable[Household], payer_name: str = ""
 ) -> list[Suggestion]:
@@ -144,6 +164,8 @@ def match(
         household_id = int(found.group(1))
         if household_id in active and household_id not in referenced:
             referenced.append(household_id)
+    if not referenced and (leading := _leading_id(purpose, active)) is not None:
+        referenced.append(leading)
     if referenced:
         return [Suggestion(h, "reference") for h in referenced]
 

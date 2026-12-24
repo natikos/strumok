@@ -27,6 +27,20 @@ def test_reference_is_not_a_substring_match():
     assert match("MYSTR-1", HOUSEHOLDS) == []
 
 
+def test_leading_id_with_its_surname_is_a_reference():
+    found = match("2 Петренко", HOUSEHOLDS)
+    assert [(s.household_id, s.source) for s in found] == [(2, "reference")]
+    assert [s.household_id for s in match("№1 Іваненка за світло", HOUSEHOLDS)] == [1]
+
+
+def test_leading_id_needs_the_matching_surname():
+    # Someone else's surname: only the name fallback, never a reference.
+    found = match("1 Петренко", HOUSEHOLDS)
+    assert [(s.household_id, s.source) for s in found] == [(2, "name")]
+    assert match("1500 грн оплата", HOUSEHOLDS) == []
+    assert match("3 Шевчук", HOUSEHOLDS) == []
+
+
 def test_surname_in_purpose_suggests_by_name():
     found = match("за світло Іваненко", HOUSEHOLDS)
     assert [(s.household_id, s.source) for s in found] == [(1, "name")]

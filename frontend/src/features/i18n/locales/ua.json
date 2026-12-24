@@ -476,8 +476,6 @@
     "payIban": "IBAN",
     "payRecipient": "Отримувач",
     "payEdrpou": "ІПН/ЄДРПОУ",
-    "payPurposeLabel": "Електроенергія",
-    "payPurposePeriod": "Електроенергія за {month}",
     "payComment": "Призначення",
     "payPurposeFull": "Призначення платежу",
     "payOpenBank": "Відкрити в банку",

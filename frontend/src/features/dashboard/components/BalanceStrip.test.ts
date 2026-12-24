@@ -7,8 +7,9 @@ import { appPlugins, tUa } from "@/shared/testing/mount";
 import { APP_LOCALE, formatUah } from "@shared/utils/format";
 import type { Component } from "vue";
 
-const { getBalance, getPaymentDetails, listMyStatements, listStatements } = vi.hoisted(() => ({
+const { getBalance, getMe, getPaymentDetails, listMyStatements, listStatements } = vi.hoisted(() => ({
   getBalance: vi.fn(),
+  getMe: vi.fn(),
   getPaymentDetails: vi.fn(),
   listMyStatements: vi.fn(),
   listStatements: vi.fn(),
@@ -22,6 +23,7 @@ let setPastOnly: (value: boolean) => void;
 beforeAll(async () => {
   vi.resetModules();
   vi.doMock("@shared/api/billing", () => ({ getBalance, getPaymentDetails, listMyStatements, listStatements }));
+  vi.doMock("@shared/api/auth", () => ({ getMe }));
   BalanceStrip = (await import("./BalanceStrip.vue")).default;
   // Same module instance as the component imports after the reset.
   const household = await import("@/features/households/useCurrentHousehold");
@@ -31,6 +33,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   vi.doUnmock("@shared/api/billing");
+  vi.doUnmock("@shared/api/auth");
   vi.resetModules();
 });
 
@@ -57,6 +60,7 @@ describe("BalanceStrip", () => {
   beforeEach(() => {
     getBalance.mockReset();
     getPaymentDetails.mockReset().mockResolvedValue(null);
+    getMe.mockReset().mockResolvedValue({ last_name: "Коваленко" });
     listMyStatements.mockReset().mockResolvedValue([]);
     listStatements.mockReset().mockResolvedValue([]);
     setHouseholds([{ id: 1, name: "Plot 1" }]);
@@ -97,9 +101,9 @@ describe("BalanceStrip", () => {
 
       expect(wrapper.find(".balance-strip__pay").exists()).toBe(true);
       const props = wrapper.findComponent({ name: "PaySheet" }).props();
-      expect(props.comment).toContain("STR-9");
-      expect(props.comment).toContain("STR-12");
-      expect(props.comment).not.toContain("STR-11");
+      expect(props.comment).toMatch(/(^|, )9 /);
+      expect(props.comment).toMatch(/(^|, )12 /);
+      expect(props.comment).not.toMatch(/(^|, )11 /);
       expect(props.amount).toBe("150.30");
     });
 
@@ -112,8 +116,8 @@ describe("BalanceStrip", () => {
       expect(wrapper.text()).toContain(tUa("balance.owe", { amount: formatUah("300.00", APP_LOCALE) }));
       const props = wrapper.findComponent({ name: "PaySheet" }).props();
       expect(props.amount).toBe("500.00");
-      expect(props.comment).toContain("STR-21");
-      expect(props.comment).not.toContain("STR-22");
+      expect(props.comment).toMatch(/(^|, )21 /);
+      expect(props.comment).not.toMatch(/(^|, )22 /);
     });
 
     it("offers no Pay when gave-up plots are all paid or in credit", async () => {
@@ -203,7 +207,7 @@ describe("BalanceStrip", () => {
         iban: details.iban,
         recipient: "Strumok Co-op",
         edrpou: "12345678",
-        comment: `${tUa("balance.payPurposeLabel")} STR-1`,
+        comment: "1 Коваленко",
       });
     });
 
@@ -239,8 +243,8 @@ describe("BalanceStrip", () => {
       await flushPromises();
 
       const props = wrapper.findComponent({ name: "PaySheet" }).props();
-      expect(props.comment).toContain("STR-1");
-      expect(props.comment).not.toContain("STR-2");
+      expect(props.comment).toMatch(/(^|, )1 /);
+      expect(props.comment).not.toMatch(/(^|, )2 /);
     });
 
     it("hides Pay when nothing is owed", async () => {

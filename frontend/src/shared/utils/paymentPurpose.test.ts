@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { householdReference, paymentPurpose } from "./paymentPurpose";
+import { paymentPurpose } from "./paymentPurpose";
 
 describe("paymentPurpose", () => {
-  it("formats a household reference", () => {
-    expect(householdReference(7)).toBe("STR-7");
+  it("writes id and surname", () => {
+    expect(paymentPurpose([11], "Костельна")).toBe("11 Костельна");
   });
 
-  it("lists every household reference, sorted", () => {
-    expect(paymentPurpose("Електроенергія", [9, 2])).toBe("Електроенергія STR-2, STR-9");
+  it("lists every household, sorted", () => {
+    expect(paymentPurpose([9, 2], "Коваленко")).toBe("2 Коваленко, 9 Коваленко");
   });
 
-  it("falls back to the label alone", () => {
-    expect(paymentPurpose("Електроенергія", [])).toBe("Електроенергія");
+  it("omits a missing surname", () => {
+    expect(paymentPurpose([5])).toBe("5");
   });
 });

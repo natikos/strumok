@@ -1,6 +1,6 @@
 """Books a freshly imported credit as a payment without an admin step, but only
-when its purpose carries exactly one `STR-<id>` reference to an active
-household. Anything less certain (no, several or unknown references, a date the household has already settled) stays in the review
+when its purpose carries exactly one reference to an active household
+(a leading "<id> <surname>" or an `STR-<id>`). Anything less certain (no, several or unknown references, a date the household has already settled) stays in the review
 queue for an admin."""
 
 from decimal import Decimal

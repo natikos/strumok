@@ -1,12 +1,10 @@
-// Must stay in sync with household_reference() in backend/app/api/bank/matching.
-const REFERENCE_PREFIX = "STR";
+// The backend matcher reads the leading "<id> <surname>" (and older `STR-<id>`
+// references); keep the format in sync with backend/app/api/bank/matching.
 
-export function householdReference(householdId: number): string {
-  return `${REFERENCE_PREFIX}-${householdId}`;
-}
-
-export function paymentPurpose(label: string, householdIds: number[]): string {
-  const refs = [...householdIds].sort((a, b) => a - b).map(householdReference);
-
-  return refs.length ? `${label} ${refs.join(", ")}` : label;
+// One "<id> <surname>" entry per household, e.g. "11 Костельна".
+export function paymentPurpose(householdIds: number[], surname = ""): string {
+  return [...householdIds]
+    .sort((a, b) => a - b)
+    .map((id) => [String(id), surname.trim()].filter(Boolean).join(" "))
+    .join(", ");
 }
