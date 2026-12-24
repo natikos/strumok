@@ -11,7 +11,7 @@ from decimal import Decimal
 
 from sqlmodel import Session, col, desc, func, select
 
-from app.api.billing.service import ensure_period, last_real_values, usage_since
+from app.api.billing.service import ensure_period, usage_since
 from app.core import audit
 from app.core.time import utc_now
 from app.core.domain import (
@@ -156,27 +156,18 @@ def _inputs_with_overrides(
             .order_by(desc(MeterReading.period))
         ).first()
         prev_values = None
-        after_estimate = previous is not None and previous.source == "estimate"
         if previous is not None:
             prev_values = corrections.readings.get(
                 (household_id, previous.period),
                 (previous.day_meter_value, previous.night_meter_value),
             )
-            if (household_id, previous.period) in corrections.readings:
-                # The corrected value is a real one, whatever it replaces.
-                after_estimate = False
-        real_values = last_real_values(
-            session=session, household_id=household_id, before_period=period
-        )
         day_usage, night_usage = usage_since(
             session=session,
             household_id=household_id,
             period=period,
             previous_values=prev_values,
-            previous_is_estimate=after_estimate,
             day=day,
             night=night,
-            last_real_values=real_values,
         )
         inputs.append(
             ChargeInput(

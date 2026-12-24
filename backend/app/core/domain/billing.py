@@ -58,28 +58,18 @@ def current_billing_period(now: datetime | None = None) -> str:
 CENT = Decimal("0.01")
 
 
-def derive_usage(
-    previous_value: Decimal | None,
-    value: Decimal,
-    *,
-    previous_is_estimate: bool = False,
-    last_real_value: Decimal | None = None,
-) -> Decimal:
+def derive_usage(previous_value: Decimal | None, value: Decimal) -> Decimal:
     """kWh used since the previous reading. The first reading is a baseline
-    (no usage), and a meter that reads lower than before counts as zero.
+    (no usage).
 
-    Measured against an *estimate*, a lower real reading is a true-up, not a
-    meter fault: the difference stays negative so the over-estimate comes back
-    as a credit instead of being clamped away. The credit never exceeds what
-    was estimated: a reading below the last *real* one (`last_real_value`) is
-    treated as that value, so a typo can't turn into free kWh."""
+    A lower reading gives negative usage, whether the previous one was an
+    estimate (a true-up) or a real value that was too high. The next month is
+    measured from the lower value, so counting this month as zero would bill the
+    difference twice. A typo is caught before that: a reading below the last
+    real one is flagged for the administrator (`detect_review_reason`)."""
     if previous_value is None:
         return Decimal("0")
-    if previous_is_estimate:
-        if last_real_value is not None:
-            value = max(value, last_real_value)
-        return value - previous_value
-    return max(value - previous_value, Decimal("0"))
+    return value - previous_value
 
 
 def derive_usage_across_replacement(
@@ -88,18 +78,11 @@ def derive_usage_across_replacement(
     *,
     old_final: Decimal,
     new_start: Decimal,
-    previous_is_estimate: bool = False,
-    last_real_value: Decimal | None = None,
 ) -> Decimal:
     """kWh in a period where the meter was replaced: what the old meter
     recorded after the previous reading, plus what the new one recorded since
     its starting value."""
-    return derive_usage(
-        previous_value,
-        old_final,
-        previous_is_estimate=previous_is_estimate,
-        last_real_value=last_real_value,
-    ) + max(value - new_start, Decimal("0"))
+    return derive_usage(previous_value, old_final) + (value - new_start)
 
 
 def virtual_value_after_replacement(
@@ -108,20 +91,14 @@ def virtual_value_after_replacement(
     *,
     old_final: Decimal,
     new_start: Decimal,
-    previous_is_estimate: bool = False,
-    last_real_value: Decimal | None = None,
 ) -> Decimal:
     """The estimated reading of a period in which the meter was replaced, on the
     new meter's scale: `usage` minus what the old meter recorded, counted from
     the new meter's start. The next real reading is taken on the new meter, so a
     value on the old one's scale would never be trued up."""
-    on_old_meter = derive_usage(
-        previous_value,
-        old_final,
-        previous_is_estimate=previous_is_estimate,
-        last_real_value=last_real_value,
+    return new_start + max(
+        usage - derive_usage(previous_value, old_final), Decimal("0")
     )
-    return new_start + max(usage - on_old_meter, Decimal("0"))
 
 
 # A household that did not submit is billed on an estimate: its average real
@@ -139,12 +116,14 @@ def estimate_usage(
 ) -> tuple[Decimal, Decimal]:
     """Day and night kWh to estimate from the real (day, night) usage of the
     eligible months: the average of each, times ESTIMATE_MARKUP, rounded once to
-    2 decimals. No eligible month means no basis, so (0, 0)."""
+    2 decimals. No eligible month means no basis, so (0, 0). An average pulled
+    below zero by a corrected reading counts as zero: a meter can't be estimated
+    to run backwards."""
     count = len(monthly_usage)
     if count == 0:
         return Decimal("0.00"), Decimal("0.00")
-    day = sum((d for d, _ in monthly_usage), Decimal("0"))
-    night = sum((n for _, n in monthly_usage), Decimal("0"))
+    day = max(sum((d for d, _ in monthly_usage), Decimal("0")), Decimal("0"))
+    night = max(sum((n for _, n in monthly_usage), Decimal("0")), Decimal("0"))
     return (
         (day * ESTIMATE_MARKUP / count).quantize(CENT, rounding=ROUND_HALF_UP),
         (night * ESTIMATE_MARKUP / count).quantize(CENT, rounding=ROUND_HALF_UP),
@@ -270,9 +249,9 @@ def detect_review_reason(
 
     `previous` is the household's last real (non-estimate) reading; the recent
     usages are its last up-to-3 real usages. A decrease might be a typo or a
-    replaced meter; a spike is usage over 3x the recent median and over 50 kWh
-    (the floor keeps tiny baselines from tripping it). The reading is always
-    accepted; this only flags it."""
+    replaced meter, and it is billed as a credit; a spike is usage over 3x the
+    recent median and over 50 kWh (the floor keeps tiny baselines from tripping
+    it). The reading is always accepted; this only flags it."""
     if previous is None:
         return None
     previous_day, previous_night = previous

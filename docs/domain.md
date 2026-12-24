@@ -48,6 +48,12 @@ does not enforce the window.
 
 - `MeterReading` is a raw fact (meter values + `source`). Usage comes from
   consecutive readings (`derive_usage`); the first reading is a baseline.
+- A reading **lower than the previous one gives negative usage** and a credit, as in the
+  co-op's sheet, after an estimate or after a real reading alike. The next month is
+  measured from the lower value, so counting the drop as zero would bill it twice:
+  1200 → 1150 → 1300 bills −50 and then +150, 100 in all. A resident's reading below
+  the last real one is flagged `decrease`, and the period does not close until the
+  administrator reviews or acknowledges it, so a typo is not credited unseen.
 - A period is `open` or `closed` (`billing_periods`). Closing writes immutable
   `household_charges` rows (DB triggers reject UPDATE, DELETE and TRUNCATE; the same holds for
   `charge_adjustments`, `audit_log` and `opening_balance_corrections`. Only the
@@ -86,9 +92,7 @@ is a virtual cumulative value: the previous reading plus the estimated usage.
   plot, not the owner. The charge is the plain tariff of that usage.
 - The 30% is a **deferral, not a penalty**: the next real reading is measured
   against the virtual one, so the over-estimate comes back as a credit (usage can
-  be negative). The credit never exceeds what was estimated: against an
-  estimate, a real reading below the last *real* reading counts as that value
-  (`last_real_value`), so a typo cannot become free kWh.
+  be negative).
 - The estimate is **zero** (a reading equal to the previous one, billed 0.00)
   when the previous month was itself estimated (never two estimates in a row;
   the next real reading then covers all the months), when it is worth less than
@@ -97,7 +101,7 @@ is a virtual cumulative value: the previous reading plus the estimated usage.
   history is not billed. The co-op median fallback is gone.
 - If the meter was **replaced** in the estimated month, the virtual value is on the new
   meter's scale (new start + what the estimate leaves after the old meter's final
-  value), and the credit floor for the next reading is the new meter's start.
+  value).
 - Households with no reading at all are skipped; their ids go into the
   `periodClosed` audit entry (`households_without_history`).
 - The close response lists `unowned_estimated` households (estimated, no owner,
@@ -116,7 +120,7 @@ is a virtual cumulative value: the previous reading plus the estimated usage.
 - **Meter replacement** is a `meter_segments` row
   (`POST /admin/households/{id}/meter-change`). The period's usage is
   (old final − previous reading) + (reading − new start). It clears a `decrease`
-  flag.
+  flag unless the reading is below the new meter's start.
 
 ## Ownership
 

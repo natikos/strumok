@@ -431,51 +431,73 @@ class TestAReadingBelowTheEstimate:
         # 110 day + 20 night kWh really used in two months.
         assert world.balance() == D("564.00")
 
-    def test_the_credit_stops_at_the_last_real_reading(self, world) -> None:
-        """A typo below the last real value returns the estimate, not more."""
+    def test_below_the_last_real_reading_too_once_the_admin_has_looked(
+        self, world
+    ) -> None:
+        """1150 is 50 under the last real value: the whole difference comes back,
+        because the next month is measured from 1150."""
         world.close_ok(P1)
         world.at(P2, 2)
-        assert world.submit(P2, "120", "58").status_code == 201
-        assert world.close(P2).status_code == 409  # window still open
+        assert world.submit(P2, "1150", "580").status_code == 201
         world.at(P2, 10)
         assert world.close(P2).json()["detail"] == "periodHasUnreviewedReadings"
         world.close_ok(P2, acknowledge=True)
 
         assert world.billed(P2) == row(
-            "120", "58", "resident", "-130", "-52", "-733.20"
+            "1150", "580", "resident", "-180", "-52", "-968.20"
         )
-        assert world.balance() == D("0.00")
+        assert world.balance() == D("-235.00")
+
+        world.at(P3, 2)
+        world.submit(P3, "1300", "620")
+        world.close_ok(P3)
+        assert world.balance() == D("564.00")  # 1200 -> 1300 and 580 -> 620
 
 
 class TestAReadingBelowTheLastRealOne:
-    def test_it_bills_nothing_and_the_next_one_counts_from_it(self, world) -> None:
+    def test_the_difference_is_credited_so_no_kwh_is_billed_twice(self, world) -> None:
         world.at(P1, 2)
-        assert world.submit(P1, "1150", "580").status_code == 201
+        assert world.submit(P1, "1150", "560").status_code == 201
+        world.at(P1, 10)
+        assert world.close(P1).json()["detail"] == "periodHasUnreviewedReadings"
         world.close_ok(P1, acknowledge=True)
-        assert world.billed(P1) == row("1150", "580", "resident", "0", "0", "0.00")
+        assert world.billed(P1) == row(
+            "1150", "560", "resident", "-50", "-20", "-282.00"
+        )
+        assert world.balance() == D("-282.00")
 
         world.at(P2, 2)
         world.submit(P2, "1300", "620")
         world.close_ok(P2)
 
-        # 1150 -> 1300: the 50 kWh between 1150 and 1200 were billed before.
-        assert world.billed(P2) == row("1300", "620", "resident", "150", "40", "799.00")
+        assert world.billed(P2) == row("1300", "620", "resident", "150", "60", "846.00")
+        assert world.balance() == D("564.00")
 
-    def test_correcting_the_earlier_month_bills_every_kwh_once(self, world) -> None:
-        """The earlier reading was the wrong one: restating it to what the meter
-        really showed takes back what it over-billed."""
+    def test_the_estimate_averages_the_credited_month_too(self, world) -> None:
+        world.at(P1, 2)
+        world.submit(P1, "1150", "580")
+        world.close_ok(P1, acknowledge=True)
+        world.close_ok(P2)
+
+        # Day (100 + 100 - 50) / 3 x 1.30, night (40 + 40 + 0) / 3 x 1.30.
+        assert world.billed(P2) == row(
+            "1215", "614.67", "estimate", "65", "34.67", "386.97"
+        )
+
+    def test_a_restatement_of_the_earlier_month_bills_the_same_total(
+        self, world
+    ) -> None:
         world.at(P1, 2)
         world.submit(P1, "1300", "620")
         world.close_ok(P1)
         world.at(P2, 2)
         world.submit(P2, "1280", "620")
         world.close_ok(P2, acknowledge=True)
-        assert world.balance() == D("564.00")
+        assert world.balance() == D("470.00")  # 1200 -> 1280, 580 -> 620
 
         assert world.restate(P1, "1250", "600").status_code == 200
 
-        # 1200 -> 1280 and 580 -> 620 over the two months.
-        assert world.adjustments() == [(P1, D("-282.00")), (P2, D("188.00"))]
+        assert world.adjustments() == [(P1, D("-282.00")), (P2, D("282.00"))]
         assert world.balance() == D("470.00")
 
 
@@ -579,8 +601,7 @@ class TestAChangeDuringTheGap:
         assert world.balance() == 2 * D("564.00")
 
     def test_a_reading_below_the_estimate_on_the_new_meter(self, world) -> None:
-        """The true-up's floor is the new meter's start, not the old meter's
-        last real value."""
+        """60/25 is far below the old meter's last value, but nothing is wrong."""
         world.at(P1, 2)
         self._replace_meter(world, P1)
         world.close_ok(P1)
@@ -592,6 +613,25 @@ class TestAChangeDuringTheGap:
         assert world.billed(P2) == row("60", "25", "resident", "-20", "-7", "-110.45")
         # 50/20 on the old meter + 60/25 on the new one.
         assert world.balance() == D("622.75")
+
+    def test_a_value_below_the_new_meters_start_is_flagged(self, world) -> None:
+        world.at(P1, 2)
+        response = world.as_admin().post(
+            f"/admin/households/{world.plot.id}/meter-change",
+            json={
+                "period": P1,
+                "old_final_day": "1250",
+                "old_final_night": "600",
+                "new_start_day": "70",
+                "new_start_night": "0",
+                "reason": "replaced by the utility",
+            },
+        )
+        assert response.status_code == 201
+        assert world.submit(P1, "7", "20").status_code == 201
+
+        world.at(P1, 10)
+        assert world.close(P1).json()["detail"] == "periodHasUnreviewedReadings"
 
     def test_a_meter_replaced_in_the_month_after_the_skipped_one(self, world) -> None:
         world.close_ok(P1)

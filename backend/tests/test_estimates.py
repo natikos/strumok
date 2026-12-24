@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 
 from app.api.billing.restatement import Corrections, _inputs_with_overrides
 from app.api.billing.service import charge_inputs_for_period
-from app.core.domain import ChargeInput, derive_usage, reconcile_period
+from app.core.domain import ChargeInput, reconcile_period
 from app.db.models import AuditLog, HouseholdCharge, MeterReading
 from tests.factories import (
     authenticate,
@@ -32,12 +32,6 @@ def _bill(client, period: str, total: str) -> None:
 
 def _close(client, period: str):
     return client.post(f"/admin/periods/{period}/close", json=BODY)
-
-
-class TestDeriveUsageAfterAnEstimate:
-    def test_a_lower_real_reading_is_a_negative_true_up_not_zero(self) -> None:
-        assert derive_usage(D("200"), D("180"), previous_is_estimate=True) == D("-20")
-        assert derive_usage(D("200"), D("180")) == D("0")
 
 
 class TestPenaltyInTheDomain:
@@ -573,7 +567,7 @@ class TestRestatementAgreesWithClose:
             {"2024-01": ("0", "0"), "2024-02": ("101.7", "33.3")},
         )
         _close_with_bill(client, session, "2024-03")  # estimated
-        # Real reading below the last real one (typo): credit capped at the estimate.
+        # Below the last real reading: credited in full.
         _readings(session, plot, {"2024-04": ("90", "20")})
         _close_with_bill(client, session, "2024-04")
 
@@ -594,5 +588,5 @@ class TestRestatementAgreesWithClose:
             assert from_readings.total_uah == stored.total_uah
             assert restated.total_uah == stored.total_uah
             assert restated.day_usage_kwh == stored.day_usage_kwh
-        # the typo credit is capped at the estimate (it cannot exceed what was billed)
-        assert _charge_of(session, plot, "2024-04").day_usage_kwh == D("-132.21")
+        # 90 - (101.7 + 132.21)
+        assert _charge_of(session, plot, "2024-04").day_usage_kwh == D("-143.91")

@@ -102,16 +102,12 @@ def usage_since(
     household_id: int,
     period: str,
     previous_values: tuple[Decimal, Decimal] | None,
-    previous_is_estimate: bool,
     day: Decimal,
     night: Decimal,
-    last_real_values: tuple[Decimal, Decimal] | None = None,
 ) -> tuple[Decimal, Decimal]:
     """Day and night kWh for `period` given the previous reading's values.
     A meter replacement recorded for the period splits the usage across the
-    old and the new meter. `last_real_values` floors a true-up against an
-    estimate (see `derive_usage`)."""
-    real_day, real_night = last_real_values if last_real_values else (None, None)
+    old and the new meter."""
     segment = get_meter_segment(
         session=session, household_id=household_id, period=period
     )
@@ -123,32 +119,15 @@ def usage_since(
                 day,
                 old_final=segment.old_final_day,
                 new_start=segment.new_start_day,
-                previous_is_estimate=previous_is_estimate,
-                last_real_value=real_day,
             ),
             derive_usage_across_replacement(
                 prev_night,
                 night,
                 old_final=segment.old_final_night,
                 new_start=segment.new_start_night,
-                previous_is_estimate=previous_is_estimate,
-                last_real_value=real_night,
             ),
         )
-    return (
-        derive_usage(
-            prev_day,
-            day,
-            previous_is_estimate=previous_is_estimate,
-            last_real_value=real_day,
-        ),
-        derive_usage(
-            prev_night,
-            night,
-            previous_is_estimate=previous_is_estimate,
-            last_real_value=real_night,
-        ),
-    )
+    return derive_usage(prev_day, day), derive_usage(prev_night, night)
 
 
 def derive_reading_usage(
@@ -169,43 +148,9 @@ def derive_reading_usage(
         previous_values=(
             (previous.day_meter_value, previous.night_meter_value) if previous else None
         ),
-        previous_is_estimate=previous is not None and previous.source == "estimate",
         day=reading.day_meter_value,
         night=reading.night_meter_value,
-        last_real_values=last_real_values(
-            session=session,
-            household_id=reading.household_id,
-            before_period=reading.period,
-        ),
     )
-
-
-def last_real_values(
-    *, session: Session, household_id: int, before_period: str
-) -> tuple[Decimal, Decimal] | None:
-    """Meter values of the household's latest non-estimate reading before
-    `before_period`: the floor a true-up is measured from. If the meter was
-    replaced after that reading, the floor is the new meter's start: the old
-    one's value is on another scale."""
-    real = session.exec(
-        select(MeterReading)
-        .where(MeterReading.household_id == household_id)
-        .where(MeterReading.period < before_period)
-        .where(MeterReading.source != "estimate")
-        .order_by(desc(MeterReading.period))
-    ).first()
-    if real is None:
-        return None
-    replaced = session.exec(
-        select(MeterSegment)
-        .where(MeterSegment.household_id == household_id)
-        .where(MeterSegment.period > real.period)
-        .where(MeterSegment.period < before_period)
-        .order_by(desc(MeterSegment.period))
-    ).first()
-    if replaced is not None:
-        return (replaced.new_start_day, replaced.new_start_night)
-    return (real.day_meter_value, real.night_meter_value)
 
 
 def provisional_line(*, session: Session, household_id: int) -> StatementLineOut | None:
@@ -327,7 +272,6 @@ def _eligible_monthly_usages(
                 household_id=household_id,
                 period=r.period,
                 previous_values=(before.day_meter_value, before.night_meter_value),
-                previous_is_estimate=False,
                 day=r.day_meter_value,
                 night=r.night_meter_value,
             )
@@ -366,8 +310,8 @@ def create_estimates(
     one, billed 0.00) when the month before was itself estimated, when it is
     worth less than ESTIMATE_MIN_CHARGE_UAH, or when there is no real month to
     average. If the meter was replaced during `period`, the virtual value is on
-    the new meter's scale. Households with no reading at all have nothing to anchor to and
-    are skipped."""
+    the new meter's scale. Households with no reading at all have nothing to
+    anchor to and are skipped."""
     have_reading = set(
         session.exec(
             select(MeterReading.household_id).where(MeterReading.period == period)
@@ -414,25 +358,17 @@ def create_estimates(
             session=session, household_id=household.id, period=period
         )
         if segment is not None:
-            real = last_real_values(
-                session=session, household_id=household.id, before_period=period
-            )
-            real_day, real_night = real if real else (None, None)
             day_value = virtual_value_after_replacement(
                 base.day_meter_value,
                 day,
                 old_final=segment.old_final_day,
                 new_start=segment.new_start_day,
-                previous_is_estimate=base.source == "estimate",
-                last_real_value=real_day,
             )
             night_value = virtual_value_after_replacement(
                 base.night_meter_value,
                 night,
                 old_final=segment.old_final_night,
                 new_start=segment.new_start_night,
-                previous_is_estimate=base.source == "estimate",
-                last_real_value=real_night,
             )
 
         reading = MeterReading(

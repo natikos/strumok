@@ -36,8 +36,18 @@ class TestDeriveUsage:
     def test_difference_between_consecutive_readings(self) -> None:
         assert derive_usage(D("1500"), D("1620.5")) == D("120.5")
 
-    def test_meter_decrease_counts_as_zero(self) -> None:
-        assert derive_usage(D("1500"), D("20")) == D("0")
+    def test_a_lower_reading_is_negative_usage(self) -> None:
+        # The next month is measured from 1480, so counting this one as zero
+        # would bill the same 20 kWh twice.
+        assert derive_usage(D("1500"), D("1480")) == D("-20")
+
+
+class TestEstimateNeverRunsBackwards:
+    def test_a_register_with_a_negative_average_is_estimated_at_zero(self) -> None:
+        from app.core.domain import estimate_usage
+
+        months = [(D("10"), D("5")), (D("20"), D("-45"))]
+        assert estimate_usage(months) == (D("19.50"), D("0.00"))
 
 
 class TestMoney:
@@ -323,31 +333,3 @@ class TestEstimateUsage:
 
         # 0.05 x 1.30 = 0.065 -> 0.07 (half-up, not banker's 0.06)
         assert estimate_usage([(D("0.05"), D("0.15"))]) == (D("0.07"), D("0.20"))
-
-
-class TestDeriveUsageFloor:
-    def test_a_real_reading_between_the_last_real_and_the_estimate_is_a_credit(
-        self,
-    ) -> None:
-        # last real 50, estimate 115, real 80: 35 kWh credited back.
-        assert derive_usage(
-            D("115"), D("80"), previous_is_estimate=True, last_real_value=D("50")
-        ) == D("-35")
-
-    def test_a_real_reading_below_the_last_real_one_credits_at_most_the_estimate(
-        self,
-    ) -> None:
-        # 10 is a typo or a swapped meter: credit only 115 - 50 = 65.
-        assert derive_usage(
-            D("115"), D("10"), previous_is_estimate=True, last_real_value=D("50")
-        ) == D("-65")
-
-    def test_without_a_floor_a_lower_reading_after_an_estimate_is_fully_credited(
-        self,
-    ) -> None:
-        assert derive_usage(D("115"), D("10"), previous_is_estimate=True) == D("-105")
-
-    def test_the_floor_does_not_change_a_real_previous_reading(self) -> None:
-        assert derive_usage(
-            D("100"), D("10"), previous_is_estimate=False, last_real_value=D("50")
-        ) == D("0")
