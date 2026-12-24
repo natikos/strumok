@@ -122,3 +122,21 @@ def test_name_match_is_never_auto_confirmed(session) -> None:
 
     assert auto_confirm_new_credits(session, file_id=tx.first_file_id) == 0
     assert session.exec(select(Payment)).first() is None
+
+
+def test_a_meter_number_with_its_surname_is_booked_and_a_mismatch_waits(
+    client, session: Session
+) -> None:
+    _admin(client, session)
+    a = make_household(session, name="Іваненко")
+    b = make_household(session, name="Петренко")
+
+    _upload(
+        client,
+        _csv(
+            _row("1.", f"#{b.id}, Петренко О. оплата за липень"),
+            _row("2.", f"Сплата по {a.id} лiчильнику, Петренко Олег"),
+        ),
+    )
+
+    assert [p.household_id for p in _payments(session)] == [b.id]

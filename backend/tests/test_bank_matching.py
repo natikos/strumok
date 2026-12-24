@@ -1,3 +1,5 @@
+import pytest
+
 from app.api.bank.matching.matcher import household_reference, match
 from app.db.models import Household
 
@@ -51,14 +53,72 @@ def test_name_match_tolerates_latin_i_and_declension():
     assert [s.household_id for s in found] == [1]
 
 
-def test_purpose_outranks_payer_name():
-    found = match("Свiтло Петренко", HOUSEHOLDS, payer_name="ІВАНЕНКО ІГОР")
-    assert [s.household_id for s in found] == [2]
+@pytest.mark.parametrize(
+    "purpose",
+    [
+        "#2, Петренко О. оплата за липень",
+        "№ 2 Петренко",
+        "Лiчильник 2.Петренко Олег.Серпень 26",
+        "електроенергiя липень Петренко О. лiч. 2",
+        "Сплата по 2 лiчильнику, Петренко Олег",
+        "лічильник №2, Петренко",
+        "ділянка 2 Петренко",
+    ],
+)
+def test_the_meter_number_with_its_surname_is_a_reference(purpose):
+    found = match(purpose, HOUSEHOLDS)
+    assert [(s.household_id, s.source) for s in found] == [(2, "reference")]
 
 
-def test_payer_name_used_when_purpose_has_none():
-    found = match("оплата", HOUSEHOLDS, payer_name="Іваненко Ігор")
-    assert [s.household_id for s in found] == [1]
+def test_the_number_decides_between_plots_sharing_a_surname():
+    twins = [_h(5, "Коваль І."), _h(6, "Коваль І.")]
+    found = match("#6, Коваль I.Б, оплата за липень", twins)
+    assert [(s.household_id, s.source) for s in found] == [(6, "reference")]
+
+
+@pytest.mark.parametrize(
+    "purpose",
+    [
+        "Сплата по 1 лiчильнику, Петренко Олег",  # plot 1 is Іваненко
+        "#1 Петренко",
+        "#99 Петренко",  # no such plot
+        "#3 Петренко",  # an inactive one
+        "#1 Іваненко, #2",  # the second number has no surname
+    ],
+)
+def test_a_meter_number_that_contradicts_the_surname_suggests_nothing(purpose):
+    assert match(purpose, HOUSEHOLDS) == []
+
+
+def test_a_meter_number_alone_is_not_enough():
+    assert match("#2 оплата за листопад", HOUSEHOLDS) == []
+
+
+def test_two_meters_with_their_surnames_are_a_split():
+    found = match("#2 Петренко, #1 Іваненко", HOUSEHOLDS)
+    assert [(s.household_id, s.source) for s in found] == [
+        (2, "reference"),
+        (1, "reference"),
+    ]
+
+
+def test_dates_and_amounts_are_not_meter_numbers():
+    found = match("2.11.2026 Петренко", HOUSEHOLDS)
+    assert [(s.household_id, s.source) for s in found] == [(2, "name")]
+
+
+def test_the_payer_is_never_used(client, session) -> None:
+    from tests.factories import make_household
+    from tests.test_bank_review import _admin, _tx
+
+    _admin(client, session)
+    make_household(session, name="Іваненко")
+    tx = _tx(session)
+    tx.purpose, tx.payer_name = "оплата", "Іваненко Ігор"
+    session.add(tx)
+    session.commit()
+
+    assert client.get("/admin/bank-transactions").json()[0]["suggestions"] == []
 
 
 def test_ambiguous_name_suggests_nothing():
@@ -110,12 +170,12 @@ PLOTS = [
 ]
 
 
-def _ids(purpose: str, payer: str = "") -> list[int]:
-    return [s.household_id for s in match(purpose, PLOTS, payer)]
+def _ids(purpose: str) -> list[int]:
+    return [s.household_id for s in match(purpose, PLOTS)]
 
 
 def test_short_surname_matches():
-    assert _ids("Бук Наталя", "Сидоренко Iрина Андрiївна") == [3]
+    assert _ids("Бук Наталя") == [3]
 
 
 def test_initial_tells_same_surname_plots_apart():

@@ -206,8 +206,8 @@ tab lists the 20 newest fetches (`GET /admin/bank-statements/inbox-fetches`) wit
 reason and has a Check inbox button.
 
 **Automatic confirmation** (`backend/app/api/bank/auto_confirm.py`). Right after
-an import (upload or inbox), a credit whose purpose cites exactly one `STR-<id>`
-of an active household is confirmed as a `transfer` payment through the same
+an import (upload or inbox), a credit whose purpose names exactly one active household
+(its meter number with its surname, or an `STR-<id>`, see Matching) is confirmed as a `transfer` payment through the same
 `confirm` path, with no recorder (the audit entry has no actor). Everything else
 (no, several or unknown references, dates on or before the
 household's settled-through date) stays queued, and admins are notified only when
@@ -228,20 +228,28 @@ returns 409 `bankTransactionResolved`. Voiding one payment of a confirmed credit
 voids its siblings, so the credit returns to the queue. Payer name and purpose never
 reach `Payment.note` or the audit log.
 
-**Matching** (`backend/app/api/bank/matching`) is deterministic, computed on
-read, no LLM. The main signal is a reference in the purpose: a leading `<household id> <surname>`
-(the Pay sheet format, counted only when that plot's surname follows the number), or a
-legacy `STR-<household id>` (several for a split); tax IDs and IBANs are never used,
-since every resident pays through the Pay sheet, which fills the reference in.
-**Temporary name fallback:** a credit with no `STR-` reference is suggested (source
-`name`) the one active household whose surname (the first word of its `name`)
-appears in the purpose, else in the payer name (Latin `i`/`I` folded to `і`, endings
-tolerated; purpose wins because the payer is often not the plot holder). Exact surname forms win; only when none matches is a typo tolerated (surnames of 5+ letters, similarity ≥ 0.85, so "Петрнко" finds "Петренко"). A leading plot id followed by a misspelled surname of that plot still counts as a reference. Words in
-brackets are only aliases, used when no plot has that surname, and a first initial
-separates plots sharing a surname, but only when the capitalised word next to the
-surname starts with it (never an ordinary word like "оплата"). Zero or several matches suggest nothing. It is
-never auto-confirmed, and the admin must check it. Remove it once residents pay via
-the Pay sheet.
+**Matching** (`backend/app/api/bank/matching`) is deterministic, computed on read, no
+LLM. It reads only the purpose; the payer's name, tax IDs and IBANs are never used,
+because one person often pays for several plots.
+
+| In the purpose | Result |
+| --- | --- |
+| Meter number and that plot's surname | reference: booked automatically |
+| `STR-<household id>` (legacy) | reference: booked automatically |
+| Several numbers, each with its surname | references: the admin splits the amount |
+| A number that contradicts the surname, is unknown, or has no surname | nothing: the admin decides |
+| Only a surname | `name` suggestion: the admin confirms |
+
+- The number is written as `#11`, `№11`, `лічильник 11`, `ліч. 11`, `по 11 лічильнику`
+  or `ділянка 11`, anywhere, or as a bare `11` at the start. A bare leading number
+  without its plot's surname is ignored (it may be an amount), and dates never count.
+  "Meter number" is the household id.
+- The surname is the first word of the household's `name`. Latin `i`/`I` is folded to
+  `і`, endings are tolerated, and so is a typo in surnames of 5+ letters (similarity
+  ≥ 0.85, "Петрнко" finds "Петренко"). With a number, words in brackets also count.
+- Without a number, exact forms win over typos, and bracketed names are used only when
+  no plot has that surname. A first initial separates plots sharing a surname, but only
+  as the capitalised word next to it. Zero or several matches suggest nothing.
 
 A lone reference is booked by the automatic confirmation above; several
 references only pre-fill the confirm dialog for the admin; a credit with no reference
