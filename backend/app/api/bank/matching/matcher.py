@@ -4,6 +4,7 @@ surname appears in the purpose, else in the payer name. Tax IDs and IBANs are ne
 read."""
 
 import re
+from difflib import SequenceMatcher
 from dataclasses import dataclass
 from typing import Iterable, Literal
 
@@ -38,6 +39,10 @@ _WORD_RE = re.compile(r"[^\W\d_]+")
 _MIN_STEM = 4
 _SHORT = 4
 _ENDINGS = "аеиіоуюя"
+# A typo ("Петрнко" for "Петренко") is tolerated only in surnames long enough that
+# a near match is not a coincidence, and only after exact matching found nothing.
+_TYPO_MIN_LEN = 5
+_TYPO_RATIO = 0.85
 
 
 def _words(text: str) -> list[str]:
@@ -55,6 +60,14 @@ def _is_form_of(word: str, surname: str) -> bool:
             and word[-1] in _ENDINGS
         )
     return word.startswith(surname[: max(_MIN_STEM, len(surname) - 2)])
+
+
+def _is_typo_of(word: str, surname: str) -> bool:
+    return (
+        len(surname) >= _TYPO_MIN_LEN
+        and len(word) >= _TYPO_MIN_LEN
+        and SequenceMatcher(None, word, surname).ratio() >= _TYPO_RATIO
+    )
 
 
 @dataclass(frozen=True)
@@ -122,14 +135,15 @@ def _narrow(found: list[tuple[int, _PlotName]], text: str) -> list[int]:
 
 
 def _by_name(text: str, households: list[Household]) -> list[int]:
+    """Exact surname forms win; only when none matches are typos tried, so a
+    misspelling never competes with a correctly spelled neighbour."""
     words = _words(text)
     plots = [(h.id, p) for h in households if (p := _plot_name(h.name))]
-    primary = [
-        (h, p) for h, p in plots if any(_is_form_of(w, p.surname) for w in words)
-    ]
-    if primary:
-        narrowed = _narrow(primary, text)
-        return narrowed if len(narrowed) == 1 else []
+    for same in (_is_form_of, _is_typo_of):
+        primary = [(h, p) for h, p in plots if any(same(w, p.surname) for w in words)]
+        if primary:
+            narrowed = _narrow(primary, text)
+            return narrowed if len(narrowed) == 1 else []
     alias = [
         h for h, p in plots if any(_is_form_of(w, a) for a in p.aliases for w in words)
     ]
@@ -149,8 +163,9 @@ def _leading_id(purpose: str, active: dict[int, Household]) -> int | None:
         return None
     rest = _words(purpose[found.end() :])
     names = (plot.surname, *plot.aliases)
-    if any(_is_form_of(w, n) for n in names for w in rest):
-        return household.id
+    for same in (_is_form_of, _is_typo_of):
+        if any(same(w, n) for n in names for w in rest):
+            return household.id
     return None
 
 

@@ -226,7 +226,7 @@ since every resident pays through the Pay sheet, which fills the reference in.
 **Temporary name fallback:** a credit with no `STR-` reference is suggested (source
 `name`) the one active household whose surname (the first word of its `name`)
 appears in the purpose, else in the payer name (Latin `i`/`I` folded to `і`, endings
-tolerated; purpose wins because the payer is often not the plot holder). Words in
+tolerated; purpose wins because the payer is often not the plot holder). Exact surname forms win; only when none matches is a typo tolerated (surnames of 5+ letters, similarity ≥ 0.85, so "Петрнко" finds "Петренко"). A leading plot id followed by a misspelled surname of that plot still counts as a reference. Words in
 brackets are only aliases, used when no plot has that surname, and a first initial
 separates plots sharing a surname, but only when the capitalised word next to the
 surname starts with it (never an ordinary word like "оплата"). Zero or several matches suggest nothing. It is
